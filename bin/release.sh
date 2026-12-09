@@ -47,15 +47,22 @@ if [[ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | head -n1)" != "$cur
 fi
 
 # 1. The GCC_VERSION constant.
-sed -i.bak -E "s/^(define\( 'GCC_VERSION', ')[^']+('\);)/\1${VERSION}\2/" "$PLUGIN_FILE"
+sed -i.bak -E "s/GCC_VERSION', '[^']+'/GCC_VERSION', '${VERSION}'/" "$PLUGIN_FILE"
 
-# 2. The plugin header.
-sed -i.bak -E "s/^(Version:).*/\1 ${VERSION}/" "$PLUGIN_FILE"
+# 2. The plugin header docblock, preserving the " * Version:" alignment.
+sed -i.bak -E "s/^( \* Version:[[:space:]]+).*/\1${VERSION}/" "$PLUGIN_FILE"
 
 # 3. The WP.org readme stable tag.
 sed -i.bak -E "s/^(Stable tag:).*/\1 ${VERSION}/" "$README_TXT"
 
 rm -f "$PLUGIN_FILE.bak" "$README_TXT.bak"
+
+# Fail loudly rather than shipping a half-bumped release.
+found=$(grep -c "$VERSION" "$PLUGIN_FILE")
+if [[ "$found" -lt 2 ]]; then
+	echo "Version bump did not apply to both header and constant in $PLUGIN_FILE." >&2
+	exit 1
+fi
 
 echo
 echo "Versions now read:"
