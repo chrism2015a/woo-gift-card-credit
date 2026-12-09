@@ -1,0 +1,101 @@
+# Gift Card & Store Credit for WooCommerce
+
+Sells gift cards, redeems them at checkout, and **keeps any unused balance as store credit on the customer's account** instead of losing it or forcing a second payment method.
+
+Requires WordPress 6.4+ and WooCommerce 7.0+. Tested against WooCommerce 11.3.
+
+## What it does
+
+**Buying a gift card** — mark any product as a gift card, customers buy it like normal product, a unique code is generated on order completion, and the code is emailed to the buyer or a named recipient.
+
+**Redeeming** — a shopper enters a code at checkout (or picks from cards already on their account). The value is applied as a discount. Cards can be part-spent, combined up to a configurable limit, and stacked with store credit.
+
+**The balance stays on the account** — this is the core behaviour. If a $100 card pays for a $60 order, the card drops to $40 and the remaining $40 is written to the customer's store credit balance, ready for their next order. The card is not voided and the money is not stranded.
+
+**Refunds reverse cleanly** — cancelling or refunding an order puts the spent amount back on the card and reverses any credit that was banked from it.
+
+## How the money is tracked
+
+Two separate stores, both backed by custom tables:
+
+| Table | Purpose |
+| --- | --- |
+| `wp_gcc_gift_cards` | One row per card: code, owner, initial amount, remaining balance, status, expiry |
+| `wp_gcc_store_credit` | One row per user: their spendable credit balance |
+| `wp_gcc_ledger` | Append-only record of every movement |
+
+The ledger is never updated or deleted. Balances are derived from it, so if a balance is ever disputed you can reconstruct exactly what happened and when. Entry types are `issued`, `redeemed`, `refunded`, `adjusted`, `expired`, `credit_granted`, `credit_used` and `credit_expired`.
+
+Rounding uses `wc_get_rounding_precision()` throughout, so amounts agree with the rest of WooCommerce rather than drifting by a cent.
+
+## Installation
+
+1. Upload the `woo-gift-card-credit` folder to `wp-content/plugins/`.
+2. Activate the plugin.
+3. Go to **Gift Cards → Settings**.
+
+To make a product sellable as a gift card, edit the product and tick *Mark as gift card*.
+
+## Shortcodes
+
+| Shortcode | Shows |
+| --- | --- |
+| `[gcc_balance]` | The shopper's available balance, split into cards vs. credit |
+| `[gcc_redeem_form]` | A code entry form |
+| `[gcc_my_cards]` | The logged-in shopper's unused cards |
+
+## Hooks
+
+```php
+// Stop a code being accepted, e.g. block a promotional prefix.
+add_filter( 'gcc_code_is_acceptable', '__return_false', 10, 2 );
+
+// Change the available character sets.
+add_filter( 'gcc_code_alphabets', function ( $alphabets ) {
+    $alphabets['digits'] = '0123456789';
+    return $alphabets;
+} );
+
+// React to credit landing on an account.
+add_action( 'gcc_credit_added', function ( $balance, $amount, $user_id, $args ) {
+    // ...
+}, 10, 4 );
+
+// Purge all data on uninstall (off by default).
+add_filter( 'gcc_purge_data_on_uninstall', '__return_true' );
+```
+
+Uninstalling leaves the data in place unless you opt in, so a mistaken deactivation does not destroy balances.
+
+## Template overrides
+
+Copy any file from `templates/` into `yourtheme/giftcard-credit/` to customise it.
+
+## Releasing
+
+Version numbers follow `major.minor.patch` with these rules:
+
+| Change | Bump | Example |
+| --- | --- | --- |
+| Bug fix or small change | patch → `x.x.N` | `1.0.0` → `1.0.1` |
+| New feature, backwards compatible | minor → `x.N.0` | `1.0.1` → `1.1.0` |
+| Breaking change | major → `N.0.0` | `1.1.0` → `2.0.0` |
+
+When you bump the version, update **all three** places so they stay in sync:
+
+1. The `Version:` header in `giftcard-credit.php`
+2. The `GCC_VERSION` constant in `giftcard-credit.php`
+3. The `Version:` line in `readme.txt`
+
+Then tag and publish:
+
+```bash
+git tag -a v1.1.0 -m "v1.1.0"
+git push origin main --tags
+```
+
+`bin/release.sh` automates this: it takes the new version, rewrites the three locations, commits, tags and creates a GitHub release.
+
+```bash
+./bin/release.sh 1.1.0 "Add expiry emails"
+```

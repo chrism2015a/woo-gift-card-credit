@@ -1,0 +1,87 @@
+.gcc-wrap .gcc-filter {
+	display: flex;
+	gap: 0.5em;
+	align-items: center;
+	flex-wrap: wrap;
+	margin: 1em 0;
+}
+
+.gcc-wrap .gcc-table .num,
+.gcc-wrap table .num {
+	text-align: right;
+}
+
+.gcc-status {
+	display: inline-block;
+	padding: 0.1em 0.55em;
+	border-radius: 10px;
+	font-size: 0.85em;
+	background: #f0f0f1;
+}
+
+.gcc-status-active {
+	background: #d5f0d5;
+	color: #1a7a1a;
+}
+
+.gcc-status-redeemed {
+	background: #e2e4e7;
+	color: #555;
+}
+
+.gcc-status-expired {
+	background: #ffe0e0;
+	color: #a00;
+}
+
+.gcc-status-disabled {
+	background: #fff0d5;
+	color: #8a5a00;
+}
+
+.gcc-status-refunded {
+	background: #d5e8f0;
+	color: #0a5a7a;
+}
+
+.gcc-positive {
+	color: #1a7a1a;
+}
+
+.gcc-negative {
+	color: #b32d2e;
+}
+
+.gcc-adjust-form {
+	margin-top: 0.5em;
+	padding: 0.6em;
+	background: #f6f7f7;
+	border: 1px solid #dcdcde;
+	border-radius: 3px;
+}
+
+.gcc-inline-form {
+	display: flex;
+	gap: 0.35em;
+	align-items: center;
+	flex-wrap: wrap;
+}
+
+.gcc-issue-form {
+	margin: 1.5em 0;
+	padding: 1em 1.25em;
+	background: #fff;
+	border: 1px solid #c3c4c7;
+	border-radius: 4px;
+	box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
+}
+
+.gcc-issue-form h2 {
+	margin-top: 0;
+}
+
+.gcc-row-actions .button-small {
+	padding: 2px 8px;
+	font-size: 12px;
+	line-height: 1.6;
+}

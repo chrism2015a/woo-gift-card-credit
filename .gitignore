@@ -1,0 +1,11 @@
+.DS_Store
+Thumbs.db
+*.log
+node_modules/
+vendor/
+composer.lock
+package-lock.json
+.idea/
+.vscode/
+*.bak
+*.orig

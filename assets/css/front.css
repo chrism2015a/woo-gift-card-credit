@@ -1,0 +1,118 @@
+.gcc-balance-block,
+.gcc-checkout-note,
+.gcc-checkout-balance {
+	margin: 0 0 1.5em;
+	padding: 0.85em 1em;
+	border-left: 4px solid #7f54b3;
+	background: #f7f3fc;
+	border-radius: 3px;
+}
+
+.gcc-balance-label {
+	display: block;
+	font-size: 0.85em;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	opacity: 0.75;
+}
+
+.gcc-balance-amount {
+	font-size: 1.35em;
+}
+
+.gcc-balance-part {
+	display: block;
+	font-size: 0.9em;
+	opacity: 0.8;
+}
+
+.gcc-redeem-form {
+	margin: 1.5em 0;
+	padding: 1.25em;
+	border: 1px solid #ddd;
+	border-radius: 4px;
+	background: #fff;
+}
+
+.gcc-redeem-title {
+	margin-top: 0;
+}
+
+.gcc-code-form {
+	display: flex;
+	gap: 0.5em;
+	flex-wrap: wrap;
+	align-items: stretch;
+}
+
+.gcc-code-form input[type="text"] {
+	flex: 1 1 12em;
+	min-width: 10em;
+	padding: 0.5em 0.7em;
+	border: 1px solid #c3c4c7;
+	border-radius: 3px;
+	font-family: monospace;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+}
+
+.gcc-form-message {
+	margin-top: 0.75em;
+	font-size: 0.9em;
+}
+
+.gcc-form-message.is-error {
+	color: #b32d2e;
+}
+
+.gcc-form-message.is-success {
+	color: #00a32a;
+}
+
+.gcc-my-cards-list {
+	margin: 0 0 1em;
+	padding-left: 1.2em;
+}
+
+.gcc-my-cards-list code,
+.gcc-table .gcc-code {
+	background: #f0f0f1;
+	padding: 0.15em 0.4em;
+	border-radius: 3px;
+	font-size: 0.92em;
+	letter-spacing: 0.06em;
+}
+
+table.gcc-my-cards {
+	width: 100%;
+}
+
+.gcc-empty {
+	opacity: 0.7;
+	font-style: italic;
+}
+
+.gcc-gateway-fields .gcc-available {
+	font-weight: 600;
+}
+
+.gcc-gateway-fields .gcc-cards ul {
+	margin: 0.35em 0 0;
+	padding-left: 1.2em;
+}
+
+.gcc-gateway-fields .gcc-expiry {
+	opacity: 0.7;
+	font-size: 0.9em;
+}
+
+.gcc-gift-options {
+	margin: 1em 0;
+	padding: 1em;
+	border: 1px dashed #c3c4c7;
+	border-radius: 4px;
+}
+
+.gcc-gift-options p {
+	margin-bottom: 0.75em;
+}

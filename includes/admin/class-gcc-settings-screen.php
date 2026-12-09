@@ -1,0 +1,238 @@
+<?php
+/**
+ * Admin screen: plugin settings.
+ *
+ * @package GCC
+ */
+
+namespace GCC\Admin;
+
+use GCC\Settings;
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * Settings form rendered with the WordPress Settings API.
+ */
+class Settings_Screen {
+
+	/**
+	 * Option group name.
+	 *
+	 * @var string
+	 */
+	const GROUP = 'gcc_settings_group';
+
+	/**
+	 * Render the screen.
+	 */
+	public static function render() {
+		?>
+		<div class="wrap gcc-wrap">
+			<h1><?php esc_html_e( 'Gift Card & Store Credit Settings', 'giftcard-credit' ); ?></h1>
+
+			<form method="post" action="options.php">
+				<?php
+				settings_fields( self::GROUP );
+				do_settings_sections( 'gcc-settings' );
+				submit_button();
+				?>
+			</form>
+		</div>
+		<?php
+	}
+
+	/**
+	 * Register settings, sections and fields.
+	 */
+	public static function register() {
+		register_setting(
+			self::GROUP,
+			Settings::OPTION,
+			array(
+				'type'              => 'array',
+				'sanitize_callback' => array( __CLASS__, 'sanitize' ),
+				'default'           => Settings::defaults(),
+			)
+		);
+
+		add_settings_section(
+			'gcc_codes',
+			__( 'Code generation', 'giftcard-credit' ),
+			'__return_false',
+			'gcc-settings'
+		);
+
+		add_settings_section(
+			'gcc_rules',
+			__( 'Redemption rules', 'giftcard-credit' ),
+			'__return_false',
+			'gcc-settings'
+		);
+
+		add_settings_section(
+			'gcc_credit',
+			__( 'Store credit', 'giftcard-credit' ),
+			'__return_false',
+			'gcc-settings'
+		);
+
+		add_settings_section(
+			'gcc_expiry',
+			__( 'Expiry', 'giftcard-credit' ),
+			'__return_false',
+			'gcc-settings'
+		);
+
+		add_settings_section(
+			'gcc_gateway',
+			__( 'Checkout', 'giftcard-credit' ),
+			'__return_false',
+			'gcc-settings'
+		);
+
+		self::field( 'code_prefix', __( 'Code prefix', 'giftcard-credit' ), 'gcc_codes', 'text' );
+		self::field( 'code_length', __( 'Code length', 'giftcard-credit' ), 'gcc_codes', 'number' );
+		self::field( 'code_groups', __( 'Characters per group', 'giftcard-credit' ), 'gcc_codes', 'number' );
+		self::field( 'code_separator', __( 'Separator', 'giftcard-credit' ), 'gcc_codes', 'text' );
+		self::field( 'code_alphabet', __( 'Character set', 'giftcard-credit' ), 'gcc_codes', 'select', \GCC\Code_Generator::alphabets() );
+
+		self::field( 'redeem_guests', __( 'Allow guests to redeem unassigned cards', 'giftcard-credit' ), 'gcc_rules', 'checkbox' );
+		self::field( 'max_cards_per_order', __( 'Max cards per order (0 = unlimited)', 'giftcard-credit' ), 'gcc_rules', 'number' );
+		self::field( 'min_order_total', __( 'Minimum order total (0 = none)', 'giftcard-credit' ), 'gcc_rules', 'number' );
+		self::field( 'allow_partial_redeem', __( 'Allow partial redemption', 'giftcard-credit' ), 'gcc_rules', 'checkbox' );
+		self::field( 'allow_expired_use', __( 'Allow expired cards to be used', 'giftcard-credit' ), 'gcc_rules', 'checkbox' );
+
+		self::field( 'credit_enabled', __( 'Enable store credit', 'giftcard-credit' ), 'gcc_credit', 'checkbox' );
+		self::field( 'credit_requires_login', __( 'Require login to use store credit', 'giftcard-credit' ), 'gcc_credit', 'checkbox' );
+		self::field( 'credit_min_redeem', __( 'Minimum credit per order (0 = none)', 'giftcard-credit' ), 'gcc_credit', 'number' );
+		self::field( 'credit_max_per_order', __( 'Max credit per order (0 = unlimited)', 'giftcard-credit' ), 'gcc_credit', 'number' );
+
+		self::field( 'card_validity_days', __( 'Card validity in days (0 = never)', 'giftcard-credit' ), 'gcc_expiry', 'number' );
+
+		self::field( 'gateway_enabled', __( 'Enable the checkout gateway', 'giftcard-credit' ), 'gcc_gateway', 'checkbox' );
+		self::field( 'gateway_title', __( 'Gateway title', 'giftcard-credit' ), 'gcc_gateway', 'text' );
+		self::field( 'gateway_description', __( 'Gateway description', 'giftcard-credit' ), 'gcc_gateway', 'textarea' );
+	}
+
+	/**
+	 * Add one settings field.
+	 *
+	 * @param string $key   Setting key.
+	 * @param string $label Field label.
+	 * @param string $section Section id.
+	 * @param string $type    Field type.
+	 * @param array  $choices Options for a select.
+	 */
+	protected static function field( $key, $label, $section, $type = 'text', $choices = array() ) {
+		add_settings_field(
+			'gcc_' . $key,
+			$label,
+			function () use ( $key, $type, $choices ) {
+				self::render_field( $key, $type, $choices );
+			},
+			'gcc-settings',
+			$section
+		);
+	}
+
+	/**
+	 * Render a single field.
+	 *
+	 * @param string $key     Setting key.
+	 * @param string $type    Field type.
+	 * @param array  $choices Options for a select.
+	 */
+	protected static function render_field( $key, $type, $choices = array() ) {
+		$name  = Settings::OPTION . '[' . $key . ']';
+		$value = Settings::get( $key );
+
+		switch ( $type ) {
+			case 'checkbox':
+				printf(
+					'<label><input type="checkbox" name="%s" value="yes" %s> %s</label>',
+					esc_attr( $name ),
+					checked( Settings::is( $key ), true, false ),
+					esc_html__( 'Enabled', 'giftcard-credit' )
+				);
+				break;
+
+			case 'number':
+				printf(
+					'<input type="number" step="any" class="small-text" name="%s" value="%s">',
+					esc_attr( $name ),
+					esc_attr( $value )
+				);
+				break;
+
+			case 'select':
+				printf( '<select name="%s">', esc_attr( $name ) );
+
+				foreach ( $choices as $slug => $label ) {
+					printf(
+						'<option value="%s" %s>%s</option>',
+						esc_attr( $slug ),
+						selected( $value, $slug, false ),
+						esc_html( is_string( $label ) ? $label : $slug )
+					);
+				}
+
+				echo '</select>';
+				break;
+
+			case 'textarea':
+				printf(
+					'<textarea class="large-text" rows="3" name="%s">%s</textarea>',
+					esc_attr( $name ),
+					esc_textarea( $value )
+				);
+				break;
+
+			default:
+				printf(
+					'<input type="text" class="regular-text" name="%s" value="%s">',
+					esc_attr( $name ),
+					esc_attr( $value )
+				);
+		}
+	}
+
+	/**
+	 * Sanitize the submitted settings.
+	 *
+	 * @param array $input Raw input.
+	 * @return array
+	 */
+	public static function sanitize( $input ) {
+		$defaults = Settings::defaults();
+		$input    = is_array( $input ) ? $input : array();
+		$clean    = array();
+
+		foreach ( $defaults as $key => $default ) {
+			if ( ! isset( $input[ $key ] ) ) {
+				// Checkboxes submit nothing when unchecked.
+				$clean[ $key ] = is_string( $default ) && in_array( $default, array( 'yes', 'no' ), true ) ? 'no' : $default;
+				continue;
+			}
+
+			$value = $input[ $key ];
+
+			if ( is_string( $default ) && in_array( $default, array( 'yes', 'no' ), true ) ) {
+				$clean[ $key ] = 'yes' === $value ? 'yes' : 'no';
+				continue;
+			}
+
+			if ( is_int( $default ) || is_float( $default ) ) {
+				$clean[ $key ] = (float) wc_format_decimal( (string) $value );
+				continue;
+			}
+
+			$clean[ $key ] = sanitize_text_field( (string) $value );
+		}
+
+		$clean['code_length'] = max( 4, min( 64, (int) $clean['code_length'] ) );
+		$clean['code_groups'] = max( 0, min( 16, (int) $clean['code_groups'] ) );
+
+		return $clean;
+	}
+}

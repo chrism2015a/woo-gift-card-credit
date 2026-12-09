@@ -1,0 +1,66 @@
+=== Gift Card & Store Credit for WooCommerce ===
+Contributors: chrism2015a
+Tags: woocommerce, gift card, gift cards, store credit, wallet
+Requires at least: 6.4
+Tested up to: 7.2
+Requires PHP: 7.4
+Stable tag: 1.0.0
+License: GPLv2 or later
+License URI: https://www.gnu.org/licenses/gpl-2.0.html
+
+Sell gift cards, redeem them at WooCommerce checkout, and keep any unused balance as store credit on the customer's account.
+
+== Description ==
+
+Gift Card & Store Credit lets you sell gift cards and lets customers spend them at checkout. When a gift card covers more than an order, the remainder is not lost: it stays on the customer's account as store credit, available on their next purchase.
+
+= Features =
+
+* Sell gift cards as ordinary WooCommerce products
+* Unique, readable gift card codes with a configurable character set
+* Redeem at checkout by code, or from cards already on the account
+* Part-spend a card and combine several cards on one order
+* Unused balance automatically becomes spendable store credit
+* Store credit can also be granted or adjusted manually by an admin
+* Full refund support that reverses cards and credit correctly
+* Append-only ledger recording every balance movement
+* Optional expiry dates with a daily expiry job
+* Shortcodes for balance display, a redeem form and "my cards"
+* Works with High-Performance Order Storage (HPOS)
+
+= Shortcodes =
+
+`[gcc_balance]` shows the shopper's available balance.
+`[gcc_redeem_form]` shows a code entry form.
+`[gcc_my_cards]` lists the shopper's unused cards.
+
+== Installation ==
+
+1. Upload the `woo-gift-card-credit` folder to `wp-content/plugins/`.
+2. Activate the plugin through the Plugins screen.
+3. Open Gift Cards → Settings to configure code format and rules.
+4. Edit a product and tick "Mark as gift card" to make it sellable.
+
+== Frequently Asked Questions ==
+
+= What happens to the leftover balance on a partially used card? =
+
+It moves to the customer's store credit balance, which they can spend on any future order. The card record keeps its history.
+
+= Can customers use store credit without an account? =
+
+Only if you allow guest redemption in the settings. By default store credit requires a logged-in account.
+
+= Is the data deleted when I deactivate the plugin? =
+
+No. Deactivation leaves all tables and balances intact. Data is only removed on uninstall if you explicitly opt in with the `gcc_purge_data_on_uninstall` filter.
+
+= Does it work with HPOS? =
+
+Yes, the plugin declares compatibility with WooCommerce custom order tables.
+
+== Changelog ==
+
+= 1.0.0 =
+* Initial release.
+* Gift card issuance, redemption, store credit and ledger.

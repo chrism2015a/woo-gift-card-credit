@@ -1,0 +1,283 @@
+<?php
+/**
+ * Gift card / store credit payment gateway.
+ *
+ * @package GCC
+ */
+
+namespace GCC\Gateways;
+
+use GCC\Settings;
+use GCC\Wallet;
+use GCC\Credit;
+use GCC\Ledger;
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * Lets a shopper pay (in part or in full) with gift cards and store credit.
+ */
+class Gateway extends \WC_Payment_Gateway {
+
+	/**
+	 * Constructor.
+	 */
+	public function __construct() {
+		$this->id                 = 'gcc_giftcard';
+		$this->method_title       = __( 'Gift Card / Store Credit', 'giftcard-credit' );
+		$this->method_description = __( 'Accept gift cards and store credit. Unused gift card balance stays on the customer account.', 'giftcard-credit' );
+		$this->has_fields         = true;
+		$this->supports           = array(
+			'products',
+			'refunds',
+		);
+
+		$this->init_form_fields();
+		$this->init_settings();
+
+		$this->title       = Settings::get( 'gateway_title', $this->method_title );
+		$this->description = Settings::get( 'gateway_description', '' );
+		$this->enabled     = Settings::is( 'gateway_enabled' ) ? 'yes' : 'no';
+
+		add_action(
+			'woocommerce_update_options_payment_gateways_' . $this->id,
+			array( $this, 'process_admin_options' )
+		);
+	}
+
+	/**
+	 * Gateway settings shown under WooCommerce > Settings > Payments.
+	 */
+	public function init_form_fields() {
+		$this->form_fields = array(
+			'enabled'     => array(
+				'title'   => __( 'Enable/Disable', 'giftcard-credit' ),
+				'type'    => 'checkbox',
+				'label'   => __( 'Enable gift card and store credit payments', 'giftcard-credit' ),
+				'default' => 'yes',
+			),
+			'title'       => array(
+				'title'       => __( 'Title', 'giftcard-credit' ),
+				'type'        => 'text',
+				'description' => __( 'Shown at checkout.', 'giftcard-credit' ),
+				'default'     => __( 'Gift Card / Store Credit', 'giftcard-credit' ),
+				'desc_tip'    => true,
+			),
+			'description' => array(
+				'title'       => __( 'Description', 'giftcard-credit' ),
+				'type'        => 'textarea',
+				'description' => __( 'Shown at checkout to explain the option.', 'giftcard-credit' ),
+				'default'     => __( 'Pay with your gift card or store credit balance.', 'giftcard-credit' ),
+				'desc_tip'    => true,
+			),
+		);
+	}
+
+	/**
+	 * Whether the gateway can be used for the current cart.
+	 *
+	 * @return bool
+	 */
+	public function is_available() {
+		if ( 'yes' !== $this->enabled ) {
+			return false;
+		}
+
+		if ( ! is_wc_endpoint_url() && ! WC()->cart ) {
+			return false;
+		}
+
+		if ( Wallet::available_to_shopper() <= 0 ) {
+			return false;
+		}
+
+		$min = (float) Settings::get( 'min_order_total' );
+
+		if ( $min > 0 && WC()->cart->get_total( 'edit' ) < $min ) {
+			return false;
+		}
+
+		return parent::is_available();
+	}
+
+	/**
+	 * Checkout fields.
+	 */
+	public function payment_fields() {
+		$cards    = Wallet::shopper_cards();
+		$credit   = Credit::get_balance( get_current_user_id() );
+		$available = Wallet::available_to_shopper();
+
+		if ( $available <= 0 ) {
+			return;
+		}
+
+		?>
+		<div class="gcc-gateway-fields">
+			<?php if ( $this->description ) : ?>
+				<p class="gcc-gateway-description"><?php echo wp_kses_post( wpautop( $this->description ) ); ?></p>
+			<?php endif; ?>
+
+			<p class="gcc-available">
+				<?php
+				printf(
+					/* translators: %s: available balance */
+					esc_html__( 'Available balance: %s', 'giftcard-credit' ),
+					wp_kses_post( wc_price( $available ) )
+				);
+				?>
+			</p>
+
+			<?php if ( $credit > 0 ) : ?>
+				<p class="gcc-credit-line">
+					<?php
+					printf(
+						/* translators: %s: store credit amount */
+						esc_html__( 'Store credit: %s', 'giftcard-credit' ),
+						wp_kses_post( wc_price( $credit ) )
+					);
+					?>
+				</p>
+			<?php endif; ?>
+
+			<?php if ( $cards ) : ?>
+				<fieldset class="gcc-cards">
+					<legend><?php esc_html_e( 'Gift cards', 'giftcard-credit' ); ?></legend>
+					<ul>
+						<?php foreach ( $cards as $card ) : ?>
+							<li>
+								<code><?php echo esc_html( $card->code ); ?></code>
+								&mdash;
+								<?php echo wp_kses_post( $card->format_amount( $card->get_available() ) ); ?>
+								<?php if ( $card->expires_at ) : ?>
+									<span class="gcc-expiry">
+										<?php
+										/* translators: %s: expiry date */
+										echo esc_html( sprintf( __( 'expires %s', 'giftcard-credit' ), wc_format_date( $card->expires_at ) ) );
+										?>
+									</span>
+								<?php endif; ?>
+							</li>
+						<?php endforeach; ?>
+					</ul>
+				</fieldset>
+			<?php endif; ?>
+
+			<?php if ( ! Settings::is( 'card_is_payment_method' ) ) : ?>
+				<p class="gcc-hint"><?php esc_html_e( 'Gift cards and credit applied in your cart will be used automatically.', 'giftcard-credit' ); ?></p>
+			<?php endif; ?>
+		</div>
+		<?php
+	}
+
+	/**
+	 * Handle the payment.
+	 *
+	 * @param int $order_id Order id.
+	 * @return array{result:string,redirect:?string,message:?string}
+	 */
+	public function process_payment( $order_id ) {
+		$order = wc_get_order( $order_id );
+
+		if ( ! $order ) {
+			return array(
+				'result'   => 'fail',
+				'messages' => array( __( 'Order not found.', 'giftcard-credit' ) ),
+			);
+		}
+
+		$card_amount  = (float) $order->get_meta( '_gcc_card_amount' );
+		$credit_amount = (float) $order->get_meta( '_gcc_credit_amount' );
+		$grand_total  = (float) $order->get_total();
+
+		// Nothing to charge through this gateway.
+		if ( $card_amount <= 0 && $credit_amount <= 0 ) {
+			return array(
+				'result'   => 'fail',
+				'messages' => array( __( 'No gift card or store credit was applied to this order.', 'giftcard-credit' ) ),
+			);
+		}
+
+		if ( round( $card_amount + $credit_amount, wc_get_rounding_precision() ) > $grand_total + 0.01 ) {
+			return array(
+				'result'   => 'fail',
+				'messages' => array( __( 'The gift card amount exceeds the order total.', 'giftcard-credit' ) ),
+			);
+		}
+
+		$user_id = (int) $order->get_user_id();
+
+		// Store credit is drained first so a failure cannot leave a card half spent.
+		if ( $credit_amount > 0 && $user_id ) {
+			$ok = Credit::subtract(
+				$user_id,
+				$credit_amount,
+				array(
+					'type'      => 'credit_used',
+					'order_id'  => $order->get_id(),
+					'reference' => $order->get_order_number(),
+					'notes'     => __( 'Used at checkout', 'giftcard-credit' ),
+				)
+			);
+
+			if ( ! $ok ) {
+				return array(
+					'result'   => 'fail',
+					'messages' => array( __( 'Your store credit balance changed. Please try again.', 'giftcard-credit' ) ),
+				);
+			}
+		}
+
+		$settlement = Wallet::settle( $order, $card_amount, $credit_amount );
+
+		$order->add_order_note(
+			sprintf(
+				/* translators: 1: card amount, 2: credit amount */
+				__( 'Paid with gift cards (%1$s) and store credit (%2$s).', 'giftcard-credit' ),
+				wp_strip_all_tags( wc_price( $card_amount ) ),
+				wp_strip_all_tags( wc_price( $credit_amount ) )
+			)
+		);
+
+		if ( ! empty( $settlement['leftover'] ) ) {
+			$order->add_order_note(
+				sprintf(
+					/* translators: %s: leftover amount */
+					__( 'Unused gift card balance of %s was kept as store credit on the customer account.', 'giftcard-credit' ),
+					wp_strip_all_tags( wc_price( $settlement['leftover'] ) )
+				)
+			);
+		}
+
+		$order->set_transaction_id( 'GCC-' . $order->get_id() . '-' . substr( md5( (string) microtime() ), 0, 8 ) );
+		$order->payment_complete();
+
+		WC()->cart->empty_cart();
+
+		return array(
+			'result'   => 'success',
+			'redirect' => $this->get_return_url( $order ),
+		);
+	}
+
+	/**
+	 * Refund support.
+	 *
+	 * @param \WC_Order $order      Order.
+	 * @param float     $amount     Amount.
+	 * @param string    $reason     Reason.
+	 * @return bool
+	 */
+	public function process_refund( $order, $amount = null, $reason = '' ) {
+		$card_amount   = (float) $order->get_meta( '_gcc_card_amount' );
+		$credit_amount = (float) $order->get_meta( '_gcc_credit_amount' );
+
+		if ( $card_amount <= 0 && $credit_amount <= 0 ) {
+			return false;
+		}
+
+		Wallet::refund( $order, $card_amount, $credit_amount );
+
+		return true;
+	}
+}
