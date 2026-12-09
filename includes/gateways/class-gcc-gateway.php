@@ -153,7 +153,7 @@ class Gateway extends \WC_Payment_Gateway {
 									<span class="gcc-expiry">
 										<?php
 										/* translators: %s: expiry date */
-										echo esc_html( sprintf( __( 'expires %s', 'giftcard-credit' ), wc_format_date( $card->expires_at ) ) );
+										echo esc_html( sprintf( __( 'expires %s', 'giftcard-credit' ), wc_format_datetime( $card->expires_at ) ) );
 										?>
 									</span>
 								<?php endif; ?>

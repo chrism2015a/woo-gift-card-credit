@@ -36,11 +36,13 @@ class Settings {
 	public static function defaults() {
 		return array(
 			// General.
+		'card_type'              => 'digital',
 			'code_prefix'            => 'GC',
 			'code_length'            => 16,
 			'code_groups'            => 4,
 			'code_separator'         => '-',
 			'code_alphabet'          => 'unambiguous',
+		'code_checksum'          => 'no',
 			'currency_sync'          => 'yes',
 
 			// Redemption rules.

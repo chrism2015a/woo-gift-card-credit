@@ -22,6 +22,16 @@ class Card {
 	const STATUSES = array( 'active', 'redeemed', 'expired', 'disabled', 'refunded' );
 
 	/**
+	 * Delivery types a card can be.
+	 *
+	 * 'digital' cards are emailed; 'physical' cards are printed and posted,
+	 * so the code is never sent by email.
+	 *
+	 * @var string[]
+	 */
+	const TYPES = array( 'digital', 'physical' );
+
+	/**
 	 * Row id.
 	 *
 	 * @var int
@@ -34,6 +44,27 @@ class Card {
 	 * @var string
 	 */
 	public $code = '';
+
+	/**
+	 * Delivery type: 'digital' or 'physical'.
+	 *
+	 * @var string
+	 */
+	public $type = 'digital';
+
+	/**
+	 * Optional secondary code (scratch panel PIN).
+	 *
+	 * @var string
+	 */
+	public $pin = '';
+
+	/**
+	 * Free text note carried on the card, e.g. a batch or card shape reference.
+	 *
+	 * @var string
+	 */
+	public $label = '';
 
 	/**
 	 * Owning user id, 0 when unassigned.
@@ -146,7 +177,7 @@ class Card {
 			$row = (object) $row;
 		}
 
-		foreach ( array( 'id', 'code', 'user_id', 'original_user_id', 'initial_amount', 'balance', 'currency', 'status', 'purchase_order_id', 'recipient_email', 'recipient_name', 'sender_name', 'message', 'expires_at', 'created_at', 'updated_at' ) as $field ) {
+		foreach ( array( 'id', 'code', 'type', 'pin', 'label', 'user_id', 'original_user_id', 'initial_amount', 'balance', 'currency', 'status', 'purchase_order_id', 'recipient_email', 'recipient_name', 'sender_name', 'message', 'expires_at', 'created_at', 'updated_at' ) as $field ) {
 			if ( isset( $row->$field ) ) {
 				$card->$field = $row->$field;
 			}
@@ -157,6 +188,9 @@ class Card {
 		$card->original_user_id = (int) $card->original_user_id;
 		$card->initial_amount   = (float) $card->initial_amount;
 		$card->balance          = (float) $card->balance;
+		$card->type             = in_array( $card->type, self::TYPES, true ) ? $card->type : 'digital';
+		$card->pin              = (string) $card->pin;
+		$card->label            = (string) $card->label;
 
 		return $card;
 	}
@@ -232,6 +266,9 @@ class Card {
 
 		$defaults = array(
 			'code'               => '',
+			'type'               => 'digital',
+			'pin'                => '',
+			'label'              => '',
 			'user_id'            => 0,
 			'original_user_id'   => 0,
 			'initial_amount'     => 0,
@@ -265,6 +302,9 @@ class Card {
 			Install::cards_table(),
 			array(
 				'code'              => $args['code'],
+				'type'              => in_array( $args['type'], self::TYPES, true ) ? $args['type'] : 'digital',
+				'pin'               => (string) $args['pin'],
+				'label'             => (string) $args['label'],
 				'user_id'           => (int) $args['user_id'],
 				'original_user_id'  => (int) $args['original_user_id'],
 				'initial_amount'    => $args['initial_amount'],
@@ -280,7 +320,7 @@ class Card {
 				'created_at'        => $now,
 				'updated_at'        => $now,
 			),
-			array( '%s', '%d', '%d', '%f', '%f', '%s', '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s' )
+			array( '%s', '%s', '%s', '%s', '%d', '%d', '%f', '%f', '%s', '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s' )
 		);
 		// phpcs:enable WordPress.DB
 
@@ -403,6 +443,62 @@ class Card {
 	 */
 	public function get_available() {
 		return $this->is_redeemable() ? (float) $this->balance : 0.0;
+	}
+
+	/**
+	 * Human readable label for a card type slug.
+	 *
+	 * @param string $type Card type slug.
+	 * @return string Translated label.
+	 */
+	public static function type_label( $type ) {
+		$choices = self::type_choices();
+
+		return isset( $choices[ $type ] ) ? $choices[ $type ] : $choices['digital'];
+	}
+
+	/**
+	 * Human readable card types keyed by slug, for dropdowns.
+	 *
+	 * @return array<string,string>
+	 */
+	public static function type_choices() {
+		return array(
+			'digital'  => __( 'e-gift card (emailed)', 'giftcard-credit' ),
+			'physical' => __( 'Physical card (posted, code hidden from email)', 'giftcard-credit' ),
+		);
+	}
+
+	/**
+	 * Whether this is a physical card that is printed and posted.
+	 *
+	 * @return bool
+	 */
+	public function is_physical() {
+		return 'physical' === $this->type;
+	}
+
+	/**
+	 * Whether the code may be emailed to the recipient.
+	 *
+	 * Physical cards are fulfilled by post, so the code is deliberately
+	 * withheld from email and shown only to admins.
+	 *
+	 * @return bool
+	 */
+	public function can_email_code() {
+		return ! $this->is_physical();
+	}
+
+	/**
+	 * Human readable delivery type.
+	 *
+	 * @return string Translated label.
+	 */
+	public function get_type_label() {
+		return $this->is_physical()
+			? __( 'Physical card', 'giftcard-credit' )
+			: __( 'e-gift card', 'giftcard-credit' );
 	}
 
 	/**

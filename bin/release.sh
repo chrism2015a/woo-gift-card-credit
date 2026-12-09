@@ -3,6 +3,10 @@
 # Cut a release: bump the version everywhere, commit, tag and publish.
 #
 # Usage: ./bin/release.sh <version> ["release notes"]
+#        ./bin/release.sh <version> --notes-file <path>
+#
+# Multi-line notes are best passed via --notes-file; a single argument is
+# collapsed into one changelog line.
 #
 # Version rules:
 #   x.x.N  bug fixes and small changes
@@ -12,12 +16,34 @@
 set -euo pipefail
 
 VERSION="${1:-}"
-NOTES="${2:-}"
+shift || true
+
+NOTES=""
+CHANGELOG_MD=""
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+	--notes-file)
+		CHANGELOG_MD="${2:-}"
+		if [[ ! -f "$CHANGELOG_MD" ]]; then
+			echo "Notes file not found: $CHANGELOG_MD" >&2
+			exit 1
+		fi
+		NOTES=$(cat "$CHANGELOG_MD")
+		shift 2
+		;;
+	*)
+		NOTES="$1"
+		shift
+		;;
+	esac
+done
+
 PLUGIN_FILE="giftcard-credit.php"
 README_TXT="readme.txt"
 
 if [[ -z "$VERSION" ]]; then
-	echo "Usage: $0 <version> [\"release notes\"]" >&2
+	echo "Usage: $0 <version> [\"release notes\"] | --notes-file <path>" >&2
 	exit 1
 fi
 
@@ -56,6 +82,21 @@ sed -i.bak -E "s/^( \* Version:[[:space:]]+).*/\1${VERSION}/" "$PLUGIN_FILE"
 sed -i.bak -E "s/^(Stable tag:).*/\1 ${VERSION}/" "$README_TXT"
 
 rm -f "$PLUGIN_FILE.bak" "$README_TXT.bak"
+
+# 4. Prepend a changelog entry to readme.txt. The heading is inserted just
+# above the previous entry so the changelog stays newest-first.
+if [[ -n "$CHANGELOG_MD" && -f "$CHANGELOG_MD" ]]; then
+	ENTRY=$(printf '= %s =\n%s\n\n' "$VERSION" "$NOTES")
+	TMP_README=$(mktemp)
+	awk -v entry="$ENTRY" '
+		/^== Changelog ==/ { print; print ""; printf "%s", entry; skip = 1 }
+		skip && /^= [0-9]/ { skip = 0 }
+		skip { next }
+		{ print }
+	' "$README_TXT" > "$TMP_README"
+	mv "$TMP_README" "$README_TXT"
+	rm -f "$CHANGELOG_MD"
+fi
 
 # Fail loudly rather than shipping a half-bumped release.
 found=$(grep -c "$VERSION" "$PLUGIN_FILE")

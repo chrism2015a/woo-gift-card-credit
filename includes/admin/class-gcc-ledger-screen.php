@@ -9,6 +9,7 @@ namespace GCC\Admin;
 
 use GCC\Ledger;
 use GCC\Card;
+use GCC\Install;
 
 defined( 'ABSPATH' ) || exit;
 

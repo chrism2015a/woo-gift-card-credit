@@ -78,7 +78,7 @@ class Menu {
 	 * Render the cards list screen.
 	 */
 	public static function render_cards() {
-		\Cards_Screen::render();
+		\GCC\Admin\Cards_Screen::render();
 	}
 
 	/**

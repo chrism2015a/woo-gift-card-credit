@@ -83,6 +83,9 @@ class Install {
 			"CREATE TABLE {$cards} (
 				id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
 				code VARCHAR(64) NOT NULL,
+				type VARCHAR(20) NOT NULL DEFAULT 'digital',
+				pin VARCHAR(64) NOT NULL DEFAULT '',
+				label VARCHAR(190) NOT NULL DEFAULT '',
 				user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
 				original_user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
 				initial_amount DECIMAL(19,4) NOT NULL DEFAULT 0,
@@ -101,6 +104,7 @@ class Install {
 				UNIQUE KEY code (code),
 				KEY user_id (user_id),
 				KEY status (status),
+				KEY type (type),
 				KEY expires_at (expires_at)
 			) {$charset_collate};"
 		);

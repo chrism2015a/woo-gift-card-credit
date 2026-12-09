@@ -27,6 +27,8 @@ class Orders {
 
 		add_action( 'woocommerce_before_add_to_cart_button', array( __CLASS__, 'gift_options_fields' ) );
 		add_filter( 'woocommerce_is_sold_individually', array( __CLASS__, 'force_single' ), 10, 2 );
+		add_action( 'woocommerce_product_options_pricing', array( __CLASS__, 'product_admin_fields' ) );
+		add_action( 'woocommerce_admin_process_product_object', array( __CLASS__, 'save_product_fields' ) );
 	}
 
 	/**
@@ -44,24 +46,79 @@ class Orders {
 	}
 
 	/**
-	 * Mark a product as a gift card from the admin.
+	 * Resolve the delivery type for a gift card product.
 	 *
-	 * @param int $post_id Post id.
+	 * The product decides whether a buyer receives a printable physical
+	 * card or an emailed e-gift card.
+	 *
+	 * @param \WC_Product $product Product.
+	 * @return string 'digital' or 'physical'.
 	 */
-	public static function maybe_mark_product( $post_id ) {
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
+	public static function product_card_type( $product ) {
+		$type = $product instanceof \WC_Product ? (string) $product->get_meta( '_gcc_card_type' ) : '';
+
+		if ( ! in_array( $type, Card::TYPES, true ) ) {
+			$type = (string) Settings::get( 'card_type' );
+		}
+
+		return in_array( $type, Card::TYPES, true ) ? $type : 'digital';
+	}
+
+	/**
+	 * Gift card options on the product edit screen.
+	 */
+	public static function product_admin_fields() {
+		global $post;
+
+		// These helpers only exist on the product edit screen.
+		if ( ! function_exists( 'woocommerce_wp_checkbox' ) || ! $post instanceof \WP_Post ) {
 			return;
 		}
 
-		if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
+		$product = wc_get_product( $post->ID );
+
+		if ( ! $product instanceof \WC_Product ) {
 			return;
 		}
 
-		if ( ! isset( $_POST['gcc_mark_gift_card'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification
+		woocommerce_wp_checkbox(
+			array(
+				'id'          => 'gcc_is_gift_card',
+				'label'       => __( 'Gift card product', 'giftcard-credit' ),
+				'description' => __( 'Issue a gift card when this product is purchased.', 'giftcard-credit' ),
+				'value'       => self::is_gift_card_product( $product ) ? 'yes' : 'no',
+			)
+		);
+
+		woocommerce_wp_select(
+			array(
+				'id'          => 'gcc_card_type',
+				'label'       => __( 'Card type', 'giftcard-credit' ),
+				'desc_tip'    => true,
+				'description' => __( 'e-gift cards email their code; physical cards are posted and never email it.', 'giftcard-credit' ),
+				'options'     => Card::type_choices(),
+				'value'       => self::product_card_type( $product ),
+			)
+		);
+	}
+
+	/**
+	 * Persist the gift card options on save.
+	 *
+	 * @param \WC_Product $product Product being saved.
+	 */
+	public static function save_product_fields( $product ) {
+		if ( ! $product instanceof \WC_Product ) {
 			return;
 		}
 
-		update_post_meta( $post_id, '_gcc_is_gift_card', 'yes' );
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- WooCommerce validates the nonce for us.
+		$is_gift = isset( $_POST['gcc_is_gift_card'] ) ? 'yes' : 'no';
+		$type    = isset( $_POST['gcc_card_type'] ) ? sanitize_key( wp_unslash( $_POST['gcc_card_type'] ) ) : '';
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+
+		$product->update_meta_data( '_gcc_is_gift_card', $is_gift );
+		$product->update_meta_data( '_gcc_card_type', in_array( $type, Card::TYPES, true ) ? $type : 'digital' );
 	}
 
 	/**
@@ -104,6 +161,7 @@ class Orders {
 
 				$card = Card::create(
 					array(
+						'type'                => self::product_card_type( $product ),
 						'initial_amount'    => $amount,
 						'balance'           => $amount,
 						'user_id'           => (int) $order->get_user_id(),
@@ -166,6 +224,9 @@ class Orders {
 	/**
 	 * Email the codes to the buyer and/or recipients.
 	 *
+	 * Physical cards are fulfilled by post, so their codes are never sent
+	 * by email; only the digital ones are grouped for delivery.
+	 *
 	 * @param \WC_Order $order  Order.
 	 * @param Card[]    $cards  Issued cards.
 	 */
@@ -174,9 +235,20 @@ class Orders {
 			return;
 		}
 
+		$emailable = array_filter(
+			$cards,
+			function ( $card ) {
+				return $card instanceof Card && $card->can_email_code();
+			}
+		);
+
+		if ( empty( $emailable ) ) {
+			return;
+		}
+
 		$by_recipient = array();
 
-		foreach ( $cards as $card ) {
+		foreach ( $emailable as $card ) {
 			$key = $card->recipient_email ? $card->recipient_email : $order->get_billing_email();
 			$by_recipient[ $key ][] = $card;
 		}

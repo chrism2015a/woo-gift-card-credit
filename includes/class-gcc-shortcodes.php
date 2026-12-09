@@ -173,7 +173,7 @@ class Shortcodes {
 					<tr>
 						<td><code><?php echo esc_html( $card->code ); ?></code></td>
 						<td><?php echo wp_kses_post( $card->format_amount( $card->get_available() ) ); ?></td>
-						<td><?php echo $card->expires_at ? esc_html( wc_format_date( $card->expires_at ) ) : '&mdash;'; // phpcs:ignore WordPress.Security.EscapeOutput ?></td>
+						<td><?php echo $card->expires_at ? esc_html( wc_format_datetime( $card->expires_at ) ) : '&mdash;'; // phpcs:ignore WordPress.Security.EscapeOutput ?></td>
 					</tr>
 				<?php endforeach; ?>
 			</tbody>

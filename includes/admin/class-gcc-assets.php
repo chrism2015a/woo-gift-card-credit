@@ -96,6 +96,11 @@ class Assets {
 		$email  = isset( $_POST['recipient_email'] ) ? sanitize_email( wp_unslash( $_POST['recipient_email'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification
 		$name   = isset( $_POST['recipient_name'] ) ? sanitize_text_field( wp_unslash( $_POST['recipient_name'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification
 		$note   = isset( $_POST['notes'] ) ? sanitize_textarea_field( wp_unslash( $_POST['notes'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification
+		$type   = isset( $_POST['card_type'] ) ? sanitize_key( wp_unslash( $_POST['card_type'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification
+		
+		if ( ! in_array( $type, \GCC\Card::TYPES, true ) ) {
+			$type = (string) \GCC\Settings::get( 'card_type' );
+		}
 
 		if ( $amount <= 0 ) {
 			wp_die( esc_html__( 'A positive amount is required.', 'giftcard-credit' ) );
@@ -103,11 +108,12 @@ class Assets {
 
 		$card = \GCC\Card::create(
 			array(
-				'initial_amount'  => $amount,
-				'balance'         => $amount,
-				'recipient_email' => $email,
-				'recipient_name'  => $name,
-				'notes'           => $note,
+				'type'              => $type,
+				'initial_amount'    => $amount,
+				'balance'           => $amount,
+				'recipient_email'   => $email,
+				'recipient_name'    => $name,
+				'label'             => $note,
 			)
 		);
 

@@ -96,6 +96,8 @@ class Settings_Screen {
 		self::field( 'code_groups', __( 'Characters per group', 'giftcard-credit' ), 'gcc_codes', 'number' );
 		self::field( 'code_separator', __( 'Separator', 'giftcard-credit' ), 'gcc_codes', 'text' );
 		self::field( 'code_alphabet', __( 'Character set', 'giftcard-credit' ), 'gcc_codes', 'select', \GCC\Code_Generator::alphabets() );
+		self::field( 'code_checksum', __( 'Luhn check digit', 'giftcard-credit' ), 'gcc_codes', 'checkbox' );
+		self::field( 'card_type', __( 'Default card type', 'giftcard-credit' ), 'gcc_codes', 'select', \GCC\Card::type_choices() );
 
 		self::field( 'redeem_guests', __( 'Allow guests to redeem unassigned cards', 'giftcard-credit' ), 'gcc_rules', 'checkbox' );
 		self::field( 'max_cards_per_order', __( 'Max cards per order (0 = unlimited)', 'giftcard-credit' ), 'gcc_rules', 'number' );
