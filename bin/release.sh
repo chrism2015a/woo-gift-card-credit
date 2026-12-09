@@ -90,7 +90,7 @@ if [[ -n "$CHANGELOG_MD" && -f "$CHANGELOG_MD" ]]; then
 	TMP_README=$(mktemp)
 	awk -v entry="$ENTRY" '
 		/^== Changelog ==/ { print; print ""; printf "%s", entry; skip = 1 }
-		skip && /^= [0-9]/ { skip = 0 }
+		skip && /^= [0-9]/ { print ""; skip = 0 }
 		skip { next }
 		{ print }
 	' "$README_TXT" > "$TMP_README"

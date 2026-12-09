@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.0
+Stable tag: 1.1.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -61,6 +61,9 @@ Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 == Changelog ==
 
+= 1.1.1 =
+* Fixed the readme changelog entry running into the previous version heading.
+* Fixed the release script exiting silently when invoked from a clean checkout.
 = 1.1.0 =
 * Added physical and e-gift (digital) card types, selectable per card and per product.
 * Added configurable code alphabets, including long random numeric codes.
@@ -70,6 +73,8 @@ Yes, the plugin declares compatibility with WooCommerce custom order tables.
 * Physical cards no longer have their code emailed, since they are posted to the recipient.
 * Fixed a fatal error from calling the non-existent wc_format_date() instead of wc_format_datetime().
 * Fixed the ledger screen failing to load due to a missing Install import.
-* Fixed the product gift card options never being saved or displayed.= 1.0.0 =
+* Fixed the product gift card options never being saved or displayed.
+
+= 1.0.0 =
 * Initial release.
 * Gift card issuance, redemption, store credit and ledger.
