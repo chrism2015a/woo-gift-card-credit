@@ -156,6 +156,27 @@ class Credit {
 	}
 
 	/**
+	 * Whether a user can currently cover an amount from store credit.
+	 *
+	 * Read-only check for callers that must refuse a charge before doing any
+	 * bookkeeping. Uses the same tolerance as subtract().
+	 *
+	 * @param int   $user_id User id.
+	 * @param float $amount  Amount required.
+	 * @return bool
+	 */
+	public static function has_balance( $user_id, $amount ) {
+		$user_id = (int) $user_id;
+		$amount  = (float) $amount;
+
+		if ( ! $user_id || $amount <= 0 ) {
+			return $amount <= 0;
+		}
+
+		return self::get_balance( $user_id ) >= $amount - self::epsilon();
+	}
+
+	/**
 	 * Subtract from a user's balance, recording a ledger entry.
 	 *
 	 * @param int   $user_id User id.

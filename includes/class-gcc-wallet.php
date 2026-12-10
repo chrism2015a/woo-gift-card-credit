@@ -470,7 +470,9 @@ class Wallet {
 
 		$meta = $order->get_meta( '_gcc_redemption', true );
 
-		if ( ! is_array( $meta ) || empty( $meta['cards'] ) ) {
+		// Nothing to put back when no redemption was ever recorded. An empty card
+		// list is NOT a reason to skip: a credit-only order must still refund.
+		if ( ! is_array( $meta ) ) {
 			return;
 		}
 

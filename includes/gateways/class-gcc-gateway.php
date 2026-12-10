@@ -207,25 +207,14 @@ class Gateway extends \WC_Payment_Gateway {
 
 		$user_id = (int) $order->get_user_id();
 
-		// Store credit is drained first so a failure cannot leave a card half spent.
-		if ( $credit_amount > 0 && $user_id ) {
-			$ok = Credit::subtract(
-				$user_id,
-				$credit_amount,
-				array(
-					'type'      => 'credit_used',
-					'order_id'  => $order->get_id(),
-					'reference' => $order->get_order_number(),
-					'notes'     => __( 'Used at checkout', 'giftcard-credit' ),
-				)
+		// Refuse the payment if the balance moved under the shopper, rather than
+		// charging an amount that no longer exists. settle() performs the actual
+		// deduction, so it must not be duplicated here.
+		if ( $credit_amount > 0 && $user_id && ! Credit::has_balance( $user_id, $credit_amount ) ) {
+			return array(
+				'result'   => 'fail',
+				'messages' => array( __( 'Your store credit balance changed. Please try again.', 'giftcard-credit' ) ),
 			);
-
-			if ( ! $ok ) {
-				return array(
-					'result'   => 'fail',
-					'messages' => array( __( 'Your store credit balance changed. Please try again.', 'giftcard-credit' ) ),
-				);
-			}
 		}
 
 		$settlement = Wallet::settle( $order, $card_amount, $credit_amount );

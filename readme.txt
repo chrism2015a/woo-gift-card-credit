@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.1
+Stable tag: 1.1.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -61,6 +61,14 @@ Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 == Changelog ==
 
+= 1.1.2 =
+* Fixed store credit being deducted twice on checkout: `process_payment()` drained the
+  credit and then `Wallet::settle()` drained it again, so a $50 order against a $100
+  balance left $0 instead of $50.
+* Fixed credit-only orders being impossible to refund: `Wallet::refund()` returned early
+  whenever no gift card had been used, skipping the credit restore entirely.
+* Added `Credit::has_balance()` as a public read-only sufficiency check, reusing the same
+  tolerance as `subtract()`.
 = 1.1.1 =
 * Fixed the readme changelog entry running into the previous version heading.
 * Fixed the release script exiting silently when invoked from a clean checkout.
