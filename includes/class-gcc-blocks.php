@@ -1,0 +1,82 @@
+<?php
+/**
+ * Registration glue for the WooCommerce Checkout block.
+ *
+ * @package GCC
+ */
+
+namespace GCC;
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * Registers the gateway with the block-based Cart and Checkout.
+ *
+ * Two separate things are needed for a gateway to show up there:
+ *
+ *  1. An integration in the Blocks `PaymentMethodRegistry`, which WooCommerce
+ *     turns into `paymentMethodData` for the checkout scripts.
+ *  2. A script that calls `registerPaymentMethod()` on the Blocks registry with
+ *     a matching name, which actually renders the option.
+ *
+ * Without (1) and (2) the gateway is silently absent on block checkouts, even
+ * though `woocommerce_payment_gateways` contains it.
+ */
+class Blocks {
+
+	/**
+	 * Hook the registration.
+	 */
+	public static function init() {
+		add_action( 'woocommerce_blocks_payment_method_type_registration', array( __CLASS__, 'register_payment_method' ) );
+		add_action( 'wp_enqueue_scripts', array( __CLASS__, 'register_scripts' ), 5 );
+		add_action( 'woocommerce_blocks_enqueue_checkout_block_scripts_after', array( __CLASS__, 'enqueue_scripts' ) );
+	}
+
+	/**
+	 * Add the integration to the Blocks payment method registry.
+	 *
+	 * @param \Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry $registry Registry instance.
+	 */
+	public static function register_payment_method( $registry ) {
+		if ( ! $registry || ! Settings::is( 'gateway_enabled' ) ) {
+			return;
+		}
+
+		$registry->register( new Blocks\PaymentMethod() );
+	}
+
+	/**
+	 * Register the script that renders the payment method.
+	 *
+	 * Registered rather than enqueued here: WooCommerce pulls the handles of all
+	 * active integrations into the Cart and Checkout block scripts, and drops them
+	 * with a console error when a dependency is missing.
+	 */
+	public static function register_scripts() {
+		if ( ! Settings::is( 'gateway_enabled' ) ) {
+			return;
+		}
+
+		$deps = array( 'wc-blocks-registry', 'wc-settings', 'wp-element', 'wp-html-entities', 'wp-i18n' );
+
+		wp_register_script(
+			Blocks\PaymentMethod::SCRIPT_HANDLE,
+			GCC_PLUGIN_URL . 'assets/js/blocks/giftcard.js',
+			$deps,
+			GCC_VERSION,
+			true
+		);
+	}
+
+	/**
+	 * Enqueue the script on the Cart and Checkout blocks.
+	 */
+	public static function enqueue_scripts() {
+		if ( ! Settings::is( 'gateway_enabled' ) ) {
+			return;
+		}
+
+		wp_enqueue_script( Blocks\PaymentMethod::SCRIPT_HANDLE );
+	}
+}

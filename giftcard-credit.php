@@ -3,7 +3,7 @@
  * Plugin Name:       Gift Card & Store Credit for WooCommerce
  * Plugin URI:        https://github.com/chrism2015a/woo-gift-card-credit
  * Description:       Sell gift cards, redeem them at checkout, and keep any unused balance as store credit on the customer's account.
- * Version:           1.1.3
+ * Version:           1.2.0
  * Requires at least: 6.4
  * Requires PHP:      7.4
  * Author:            chrism2015a
@@ -17,7 +17,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'GCC_VERSION', '1.1.3' );
+define( 'GCC_VERSION', '1.2.0' );
 define( 'GCC_PLUGIN_FILE', __FILE__ );
 define( 'GCC_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'GCC_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -107,7 +107,7 @@ add_action(
 	function () {
 		if ( class_exists( \Automattic\WooCommerce\Utilities\FeaturesUtil::class ) ) {
 			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', __FILE__, true );
-			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'cart_checkout_blocks', __FILE__, false );
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'cart_checkout_blocks', __FILE__, true );
 		}
 	}
 );

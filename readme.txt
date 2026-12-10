@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.3
+Stable tag: 1.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -61,6 +61,25 @@ Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 == Changelog ==
 
+= 1.2.0 =
+Adds support for the block-based Cart and Checkout, where the gift card payment
+method was previously invisible.
+
+The block checkout renders payment methods from its own JavaScript registry rather
+than from `woocommerce_payment_gateways`, so a gateway that is only registered the
+classic way never appears there. Two changes were needed:
+
+* Register a Blocks payment method integration
+  (`GCC\Blocks\PaymentMethod`) on `woocommerce_blocks_payment_method_type_registration`,
+  exposing the gateway title, description and the shopper's available balance.
+* Enqueue `assets/js/blocks/giftcard.js`, which calls
+  `wcBlocksRegistry.registerPaymentMethod()` so the option actually renders, showing
+  the available balance beneath the method.
+
+Also flips the `cart_checkout_blocks` feature compatibility declaration from
+incompatible to compatible, since the plugin now supports the block checkout.
+
+The classic shortcode checkout is unchanged.
 = 1.1.3 =
 * Fixed an infinite loop that froze checkout for any shopper with a balance. `Cart::sync()`
   cleared and re-applied its own hidden coupon on every totals recalculation, and WooCommerce

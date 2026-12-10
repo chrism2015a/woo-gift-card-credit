@@ -46,6 +46,7 @@ class Plugin {
 
 		add_action( 'woocommerce_init', array( $this, 'woocommerce' ) );
 		add_action( 'woocommerce_loaded', array( __CLASS__, 'maybe_upgrade' ) );
+		add_action( 'woocommerce_blocks_loaded', array( __CLASS__, 'blocks' ) );
 
 		add_action( 'gcc_expire_gift_cards', array( $this, 'expire_cards' ) );
 
@@ -62,6 +63,19 @@ class Plugin {
 	 */
 	public static function maybe_upgrade() {
 		Install::maybe_upgrade();
+	}
+
+	/**
+	 * Register the Checkout block integration.
+	 *
+	 * The Blocks package is optional, so this only runs when it is present.
+	 */
+	public static function blocks() {
+		if ( ! class_exists( \Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry::class ) ) {
+			return;
+		}
+
+		Blocks::init();
 	}
 
 	/**
