@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.2
+Stable tag: 1.1.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -61,6 +61,15 @@ Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 == Changelog ==
 
+= 1.1.3 =
+* Fixed an infinite loop that froze checkout for any shopper with a balance. `Cart::sync()`
+  cleared and re-applied its own hidden coupon on every totals recalculation, and WooCommerce
+  recalculates totals whenever a coupon is applied or removed — so the two triggered each other
+  until PHP ran out of memory. This is why the gift card option never appeared on the checkout.
+* Fixed a fatal error from calling the non-existent `WC_Coupon::set_individual()`; the setter is
+  `set_individual_use()`. It was reached on every auto-applied coupon.
+* Gift card and store credit coupons are now reused rather than recreated on each sync, so a card
+  keeps its coupon id (and usage history) across cart updates.
 = 1.1.2 =
 * Fixed store credit being deducted twice on checkout: `process_payment()` drained the
   credit and then `Wallet::settle()` drained it again, so a $50 order against a $100

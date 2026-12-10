@@ -22,6 +22,20 @@ class Cart {
 	const COUPON_PREFIX = 'gcc_';
 
 	/**
+	 * Whether a sync is already running, to stop it re-entering itself.
+	 *
+	 * @var bool
+	 */
+	protected static $syncing = false;
+
+	/**
+	 * Whether the plugin may add/remove cart coupons right now.
+	 *
+	 * @var bool
+	 */
+	protected static $mutating = true;
+
+	/**
 	 * Register hooks.
 	 */
 	public static function init() {
@@ -92,7 +106,7 @@ class Cart {
 		$coupon->set_amount( $amount );
 		$coupon->set_discount_type( 'fixed_cart' );
 		$coupon->set_virtual( true );
-		$coupon->set_individual( false );
+		$coupon->set_individual_use( false );
 		$coupon->set_usage_limit_per_user( 0 );
 		$coupon->set_email_restrictions( array() );
 
@@ -133,6 +147,10 @@ class Cart {
 
 		foreach ( WC()->cart->get_coupons() as $code => $coupon ) {
 			if ( 0 === strpos( $code, self::COUPON_PREFIX ) ) {
+				if ( ! self::$mutating ) {
+					continue;
+				}
+
 				WC()->cart->remove_coupon( $code );
 			}
 		}
@@ -143,12 +161,36 @@ class Cart {
 	 *
 	 * Runs on every cart/checkout update so the totals always reflect the
 	 * cards and credit that are actually valid right now.
+	 *
+	 * WooCommerce recalculates totals whenever a coupon is applied or removed,
+	 * so a naive "clear then re-apply" here would remove the coupon it has just
+	 * added and trigger the calculation again, forever. Applying and removing
+	 * are therefore suppressed while a sync is already running, and the whole
+	 * body is guarded by a re-entrancy flag.
 	 */
 	public static function sync() {
-		if ( ! WC()->cart ) {
+		if ( ! WC()->cart || self::$syncing ) {
 			return;
 		}
 
+		self::$syncing = true;
+		self::$mutating = true;
+
+		try {
+			self::do_sync();
+		} finally {
+			self::$mutating = false;
+			self::$syncing = false;
+		}
+	}
+
+	/**
+	 * Replace the cart's plugin coupons so they match the redemption state.
+	 *
+	 * Coupon mutations are swallowed while syncing so that the recalculations
+	 * they trigger do not re-enter sync().
+	 */
+	protected static function do_sync() {
 		self::clear_coupons();
 
 		$order_total = Wallet::order_total();
@@ -168,36 +210,57 @@ class Cart {
 
 			$use = round( min( $available, $remaining ), wc_get_rounding_precision() );
 
-			$coupon = new \WC_Coupon();
-			$coupon->set_code( self::coupon_code( $card ) );
-			$coupon->set_amount( $use );
-			$coupon->set_discount_type( 'fixed_cart' );
-			$coupon->set_virtual( true );
-
-			update_post_meta( $coupon->get_id(), '_gcc_hidden', 'yes' );
-			$coupon->save();
-
-			WC()->cart->apply_coupon( $coupon->get_code() );
-
-			$remaining = round( $remaining - $use, wc_get_rounding_precision());
+			if ( self::apply_card_coupon( $card, $use ) ) {
+				$remaining = round( $remaining - $use, wc_get_rounding_precision() );
+			}
 		}
 
 		if ( Wallet::credit_allowed() && $remaining > 0 ) {
 			$use = Wallet::apply_credit( $remaining );
 
 			if ( $use > 0 ) {
-				$coupon = new \WC_Coupon();
-				$coupon->set_code( self::coupon_code( null, 'credit' ) );
-				$coupon->set_amount( $use );
-				$coupon->set_discount_type( 'fixed_cart' );
-				$coupon->set_virtual( true );
-
-				update_post_meta( $coupon->get_id(), '_gcc_hidden', 'yes' );
-				$coupon->save();
-
-				WC()->cart->apply_coupon( $coupon->get_code() );
+				self::apply_card_coupon( null, $use, 'credit' );
 			}
 		}
+	}
+
+	/**
+	 * Create or refresh the hidden coupon carrying $use, and put it on the cart.
+	 *
+	 * @param \GCC\Card|null $card Card, or null for store credit.
+	 * @param float          $use  Amount to carry.
+	 * @param string         $kind 'card' or 'credit'.
+	 * @return bool Whether the coupon was applied.
+	 */
+	protected static function apply_card_coupon( $card, $use, $kind = 'card' ) {
+		if ( ! class_exists( 'WC_Coupon' ) || ! WC()->cart || $use <= 0 ) {
+			return false;
+		}
+
+		$code = self::coupon_code( $card, $kind );
+
+		$coupon = new \WC_Coupon( $code );
+
+		if ( ! $coupon->get_id() ) {
+			$coupon = new \WC_Coupon();
+			$coupon->set_code( $code );
+		}
+
+		$coupon->set_amount( $use );
+		$coupon->set_discount_type( 'fixed_cart' );
+		$coupon->set_virtual( true );
+		$coupon->set_individual_use( false );
+
+		update_post_meta( $coupon->get_id(), '_gcc_hidden', 'yes' );
+		$coupon->save();
+
+		$applied = in_array( $code, array_keys( (array) WC()->cart->get_coupons() ), true );
+
+		if ( ! $applied && self::$mutating ) {
+			WC()->cart->apply_coupon( $code );
+		}
+
+		return $applied || self::$mutating;
 	}
 
 	/**
