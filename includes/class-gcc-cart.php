@@ -490,8 +490,15 @@ class Cart {
 	public static function checkout_notice() {
 		$cards = Wallet::shopper_cards();
 		$credit = Credit::get_balance( get_current_user_id() );
+		$logged_in = is_user_logged_in();
 
-		if ( ! $cards && $credit <= 0 ) {
+		// A logged-in shopper with an empty wallet has nothing to show. A guest does,
+		// because they still need somewhere to type a code they were sent.
+		if ( $logged_in && ! $cards && $credit <= 0 ) {
+			return;
+		}
+
+		if ( ! $logged_in && ! Settings::is( 'redeem_guests' ) ) {
 			return;
 		}
 
@@ -503,15 +510,27 @@ class Cart {
 
 		$GLOBALS['gcc_checkout_notice'] = true;
 
-		printf(
-			'<p class="gcc-checkout-balance">%s</p>',
-			wp_kses_post(
-				sprintf(
-					/* translators: %s: balance */
-					__( 'You have %s available in gift cards and store credit.', 'giftcard-credit' ),
-					'<strong>' . wc_price( $total ) . '</strong>'
+		if ( $total > 0 ) {
+			printf(
+				'<p class="gcc-checkout-balance">%s</p>',
+				wp_kses_post(
+					sprintf(
+						/* translators: %s: balance */
+						__( 'You have %s available in gift cards and store credit.', 'giftcard-credit' ),
+						'<strong>' . wc_price( $total ) . '</strong>'
+					)
 				)
-			)
-		);
+			);
+		}
+
+		if ( ! $logged_in ) {
+			echo Shortcodes::redeem_form(
+				array(
+					'title'   => __( 'Have a gift card?', 'giftcard-credit' ),
+					'submit'  => __( 'Apply', 'giftcard-credit' ),
+					'redirect' => '',
+				)
+			);
+		}
 	}
 }

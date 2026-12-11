@@ -46,7 +46,7 @@ class Settings {
 			'currency_sync'          => 'yes',
 
 			// Redemption rules.
-			'redeem_guests'          => 'no',
+			'redeem_guests'          => 'yes',
 			'max_cards_per_order'    => 3,
 			'min_order_total'        => 0,
 			'allow_partial_redeem'   => 'yes',

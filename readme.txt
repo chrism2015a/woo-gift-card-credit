@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.2.0
+Stable tag: 1.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -61,6 +61,22 @@ Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 == Changelog ==
 
+= 1.3.0 =
+Lets guests redeem gift cards at checkout, and adds the code field they were
+missing.
+
+Two related gaps made gift cards unusable for anyone not signed in:
+
+* `redeem_guests` now defaults to on, so a shopper holding a card they were sent
+  no longer has to create an account to spend it.
+* Checkout now renders the redemption form for guests. The form previously only
+  existed as the `[gcc_redeem_form]` shortcode, so a guest with a code had no
+  field to type it into — the gateway could be enabled and still be unreachable.
+
+Ownership rules are unchanged and now covered by tests: a guest sees and can
+spend only cards that are not tied to an account, a card owned by another
+account is refused, and a guest payment never creates or consumes account
+credit. Members are not shown the redundant code field.
 = 1.2.0 =
 Adds support for the block-based Cart and Checkout, where the gift card payment
 method was previously invisible.
