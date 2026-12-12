@@ -65,7 +65,7 @@ class Menu {
 		);
 
 		add_submenu_page(
-			'gcc-settings',
+			'gcc-cards',
 			__( 'Gift Card Settings', 'giftcard-credit' ),
 			__( 'Settings', 'giftcard-credit' ),
 			self::CAPABILITY,

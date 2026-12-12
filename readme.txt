@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.3.0
+Stable tag: 1.3.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -61,6 +61,17 @@ Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 == Changelog ==
 
+= 1.3.1 =
+Restores the missing **Settings** screen in the admin menu.
+
+The Settings submenu was registered with `gcc-settings` as its parent slug, but no
+menu in the plugin claims that slug — the only top-level menu is `gcc-cards`.
+WordPress silently drops a submenu whose parent does not exist, so the screen
+never appeared and every gift card setting was unreachable, including
+"Allow guests to redeem unassigned cards".
+
+Changes the parent slug to `gcc-cards` and adds a test asserting every submenu
+attaches to the top-level menu, so this cannot regress silently.
 = 1.3.0 =
 Lets guests redeem gift cards at checkout, and adds the code field they were
 missing.
