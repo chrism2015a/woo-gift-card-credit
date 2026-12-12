@@ -199,6 +199,7 @@ class Wallet {
 		}
 
 		self::$applied[ Card::normalize_code( $card->code ) ] = $card;
+		self::remember_session();
 
 		return true;
 	}
@@ -217,8 +218,61 @@ class Wallet {
 		}
 
 		unset( self::$applied[ $key ] );
+		self::remember_session();
 
 		return true;
+	}
+
+	/**
+	 * Persist the applied codes in the WooCommerce session.
+	 *
+	 * The in-memory $applied array only lives for one request, so without this
+	 * the redemption vanishes the moment the page reloads or checkout submits,
+	 * and the order is taken in full. Codes are stored, never balances: the
+	 * card is always re-validated from the database on the next request.
+	 */
+	protected static function remember_session() {
+		if ( ! function_exists( 'WC' ) || ! WC()->session ) {
+			return;
+		}
+
+		$codes = array();
+
+		foreach ( self::$applied as $card ) {
+			$codes[] = $card->code;
+		}
+
+		WC()->session->set( 'gcc_applied', $codes );
+	}
+
+	/**
+	 * Restore applied codes from the session.
+	 *
+	 * Runs on every request so cart sync, order capture and the checkout UI
+	 * all see the same redemption state the shopper built up.
+	 */
+	public static function restore_session() {
+		if ( ! function_exists( 'WC' ) || ! WC()->session ) {
+			return;
+		}
+
+		$codes = WC()->session->get( 'gcc_applied' );
+
+		if ( ! is_array( $codes ) || ! $codes ) {
+			return;
+		}
+
+		foreach ( $codes as $code ) {
+			if ( isset( self::$applied[ Card::normalize_code( $code ) ] ) ) {
+				continue;
+			}
+
+			$card = self::validate_code( $code );
+
+			if ( ! is_wp_error( $card ) ) {
+				self::$applied[ Card::normalize_code( $card->code ) ] = $card;
+			}
+		}
 	}
 
 	/**

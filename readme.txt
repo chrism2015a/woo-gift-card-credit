@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.4.1
+Stable tag: 1.4.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -61,6 +61,21 @@ Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 == Changelog ==
 
+= 1.4.2 =
+Gift card codes now stay applied through checkout.
+
+The AJAX redeem stored the entered code in a per-request memory array, so the
+moment the page reloaded or the checkout form was submitted, the redemption was
+gone: the totals ignored the card, the order was taken in full, and it looked
+like the code was never used.
+
+- Applied codes are now persisted in the WooCommerce session and restored on
+  every request, so cart totals, the order capture, and the checkout UI all
+  see the same redemption the shopper built up.
+- Codes are always re-validated against the database on restore, so a card that
+  expired, was cancelled, or spent elsewhere drops out cleanly.
+- Removing a code clears it from the session too, and redeemed codes are
+  forgotten once the order completes.
 = 1.4.1 =
 Gift card and store credit options now appear at checkout for every logged-in customer.
 

@@ -40,6 +40,8 @@ class Cart {
 	 */
 	public static function init() {
 		add_action( 'woocommerce_init', array( __CLASS__, 'register_coupons' ) );
+		add_action( 'woocommerce_init', array( __CLASS__, 'restore_wallet' ), 5 );
+		add_action( 'woocommerce_order_status_completed', array( __CLASS__, 'forget_wallet' ), 30 );
 
 		add_filter( 'woocommerce_get_order_item_totals', array( __CLASS__, 'order_totals' ), 20, 3 );
 		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'capture_redemption' ), 10, 3 );
@@ -52,6 +54,30 @@ class Cart {
 
 		add_action( 'wp_enqueue_scripts', array( __CLASS__, 'assets' ) );
 		add_action( 'woocommerce_before_checkout_form', array( __CLASS__, 'checkout_notice' ) );
+	}
+
+	/**
+	 * Load the shopper's saved redemptions from the session on every request.
+	 *
+	 * Without this the applied cards from the AJAX call are gone by the time
+	 * checkout renders or processes the order, so the totals ignore them.
+	 */
+	public static function restore_wallet() {
+		if ( ! function_exists( 'WC' ) ) {
+			return;
+		}
+
+		Wallet::restore_session();
+	}
+
+	/**
+	 * Drop redeemed codes from the session once the order is complete, so a
+	 * fully spent card is not re-proposed on the shopper's next visit.
+	 */
+	public static function forget_wallet() {
+		if ( function_exists( 'WC' ) && WC()->session ) {
+			WC()->session->set( 'gcc_applied', array() );
+		}
 	}
 
 	/**
