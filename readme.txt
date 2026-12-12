@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.4.0
+Stable tag: 1.4.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -61,6 +61,19 @@ Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 == Changelog ==
 
+= 1.4.1 =
+Gift card and store credit options now appear at checkout for every logged-in customer.
+
+A member whose wallet was empty at page load — no assigned gift cards and no
+store credit — was hidden the entire redemption box by an early return in
+`Cart::checkout_notice()`, so they had no way to type a card code that was sent
+to them but not yet attached to their account, and no way to see spendable
+credit.
+
+- The redemption code field now renders for all logged-in customers, even with
+  an empty wallet; only the balance line stays hidden when there is nothing to
+  show.
+- Guests are still gated behind the "allow guest redemption" setting.
 = 1.4.0 =
 Shows the redemption box and an itemized balance to logged-in customers.
 

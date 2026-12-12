@@ -492,12 +492,9 @@ class Cart {
 		$credit = Credit::get_balance( get_current_user_id() );
 		$logged_in = is_user_logged_in();
 
-		// A logged-in shopper with an empty wallet has nothing to show. A guest does,
-		// because they still need somewhere to type a code they were sent.
-		if ( $logged_in && ! $cards && $credit <= 0 ) {
-			return;
-		}
-
+		// Guests are only offered redemption when the shop allows it. Logged-in
+		// shoppers always get at least the code field, even with an empty wallet,
+		// because a card may exist that is not in their wallet yet.
 		if ( ! $logged_in && ! Settings::is( 'redeem_guests' ) ) {
 			return;
 		}
