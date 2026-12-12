@@ -502,35 +502,58 @@ class Cart {
 			return;
 		}
 
-		$total = $credit;
+		$card_total = 0.0;
 
 		foreach ( $cards as $card ) {
-			$total += $card->get_available();
+			$card_total += $card->get_available();
 		}
+
+		$total = $credit + $card_total;
 
 		$GLOBALS['gcc_checkout_notice'] = true;
 
 		if ( $total > 0 ) {
+			$parts = array();
+
+			if ( $card_total > 0 ) {
+				$parts[] = sprintf(
+					/* translators: %s: amount */
+					__( '%s in gift cards', 'giftcard-credit' ),
+					'<strong>' . wc_price( $card_total ) . '</strong>'
+				);
+			}
+
+			if ( $credit > 0 ) {
+				$parts[] = sprintf(
+					/* translators: %s: amount */
+					__( '%s in store credit', 'giftcard-credit' ),
+					'<strong>' . wc_price( $credit ) . '</strong>'
+				);
+			}
+
 			printf(
 				'<p class="gcc-checkout-balance">%s</p>',
 				wp_kses_post(
 					sprintf(
-						/* translators: %s: balance */
-						__( 'You have %s available in gift cards and store credit.', 'giftcard-credit' ),
-						'<strong>' . wc_price( $total ) . '</strong>'
+						/* translators: %s: balances */
+						__( 'You have %s available and it will be applied to this order.', 'giftcard-credit' ),
+						implode( ' ' . __( 'and', 'giftcard-credit' ) . ' ', $parts )
 					)
 				)
 			);
 		}
 
-		if ( ! $logged_in ) {
-			echo Shortcodes::redeem_form(
-				array(
-					'title'   => __( 'Have a gift card?', 'giftcard-credit' ),
-					'submit'  => __( 'Apply', 'giftcard-credit' ),
-					'redirect' => '',
-				)
-			);
-		}
+		// Everyone gets a code field. A logged-in shopper can be redeeming a card that
+		// is not in their wallet yet, so gating this on ! $logged_in left members with
+		// no way to spend anything.
+		echo Shortcodes::redeem_form(
+			array(
+				'title'    => $logged_in
+					? __( 'Have another gift card?', 'giftcard-credit' )
+					: __( 'Have a gift card?', 'giftcard-credit' ),
+				'submit'   => __( 'Apply', 'giftcard-credit' ),
+				'redirect' => '',
+			)
+		);
 	}
 }

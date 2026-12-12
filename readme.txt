@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.3.2
+Stable tag: 1.4.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -61,6 +61,21 @@ Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 == Changelog ==
 
+= 1.4.0 =
+Shows the redemption box and an itemized balance to logged-in customers.
+
+Logged-in customers saw a single blended line — "You have $340.00 available in
+gift cards and store credit" — with no way to act on it. The code-entry form was
+rendered only for guests, so a member could not redeem a card that had not been
+assigned to their account, and the store credit balance was not distinguishable
+from gift cards.
+
+- The code field now renders for everyone. Members get "Have another gift card?"
+  and can redeem a card that is not in their wallet.
+- The balance line itemizes gift cards and store credit separately, and states
+  that the amount will be applied to the order.
+- A member with an empty wallet still sees no balance line; a guest with guest
+  redemption disabled still sees nothing.
 = 1.3.2 =
 Fixes the Settings page rendering with no fields — just a heading and a Save
 button.
