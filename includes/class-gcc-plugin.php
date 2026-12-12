@@ -54,6 +54,7 @@ class Plugin {
 
 		add_action( 'admin_menu', array( $this, 'admin_menu' ) );
 		add_action( 'admin_init', array( Admin\Assets::class, 'register' ) );
+		add_action( 'admin_init', array( $this, 'admin_init' ) );
 
 		add_action( 'wp_enqueue_scripts', array( $this, 'front_assets' ) );
 	}
@@ -203,6 +204,16 @@ class Plugin {
 	 */
 	public function admin_menu() {
 		Admin\Menu::register();
+	}
+
+	/**
+	 * Register settings, sections and fields.
+	 *
+	 * The Settings API reads sections and fields at render time, so they must be
+	 * registered before the page body is output.
+	 */
+	public function admin_init() {
+		Admin\Settings_Screen::register();
 	}
 
 	/**

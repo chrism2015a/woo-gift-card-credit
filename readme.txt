@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.3.1
+Stable tag: 1.3.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -61,6 +61,20 @@ Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 == Changelog ==
 
+= 1.3.2 =
+Fixes the Settings page rendering with no fields — just a heading and a Save
+button.
+
+`Settings_Screen::register()` builds all five sections and twenty fields, but
+nothing ever called it. `Menu::register()` was hooked to `admin_menu`; the
+settings registration was not hooked at all, so the Settings API rendered an
+empty form. Every gift card setting remained unreachable, including
+"Allow guests to redeem unassigned cards".
+
+Adds an `admin_init` hook that calls `Settings_Screen::register()`, plus tests
+asserting the hook is wired and that registration produces sections, fields and
+the guest checkbox. The existing field tests could not catch this: they call
+`register()` directly instead of going through WordPress.
 = 1.3.1 =
 Restores the missing **Settings** screen in the admin menu.
 
