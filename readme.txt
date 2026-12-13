@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.4.3
+Stable tag: 1.4.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -61,6 +61,8 @@ Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 == Changelog ==
 
+= 1.4.4 =
+- Fix: store credit is no longer silently dropped when a gift card is also applied to the same order. The cart sync now measures credit against the undiscounted total before applying card coupons, so card + credit combine correctly (e.g. $200 cart with a $100 card and $25 credit now totals $75).
 = 1.4.3 =
 Applied gift cards no longer double-count as spendable balance.
 

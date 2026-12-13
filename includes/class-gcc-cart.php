@@ -219,13 +219,33 @@ class Cart {
 	protected static function do_sync() {
 		self::clear_coupons();
 
-		$order_total = Wallet::order_total();
+		// Snapshot the undiscounted total BEFORE any coupon is applied. Each
+		// apply_coupon() below recalculates the cart immediately, so anything
+		// computed from the live cart afterwards would already include the
+		// discounts applied so far and the remaining amount would collapse.
+		$order_total = (float) WC()->cart->get_total( 'edit' );
 
 		if ( $order_total <= 0 ) {
 			return;
 		}
 
 		$remaining = $order_total;
+
+		// Store credit first, against the undiscounted total, so a card applied
+		// afterwards cannot shrink the pool the credit is measured against.
+		if ( Wallet::credit_allowed() && $remaining > 0 ) {
+			$balance = Credit::get_balance( get_current_user_id() );
+			$cap     = (float) Settings::get( 'credit_max_per_order' );
+			$min     = (float) Settings::get( 'credit_min_redeem' );
+			$pool    = $cap > 0 ? min( $remaining, $cap ) : $remaining;
+			$use     = round( min( $balance, $pool ), wc_get_rounding_precision() );
+
+			if ( $use > 0 && ( $min <= 0 || $use >= $min ) ) {
+				if ( self::apply_card_coupon( null, $use, 'credit' ) ) {
+					$remaining = round( $remaining - $use, wc_get_rounding_precision() );
+				}
+			}
+		}
 
 		foreach ( Wallet::applied() as $card ) {
 			$available = $card->get_available();
@@ -238,14 +258,6 @@ class Cart {
 
 			if ( self::apply_card_coupon( $card, $use ) ) {
 				$remaining = round( $remaining - $use, wc_get_rounding_precision() );
-			}
-		}
-
-		if ( Wallet::credit_allowed() && $remaining > 0 ) {
-			$use = Wallet::apply_credit( $remaining );
-
-			if ( $use > 0 ) {
-				self::apply_card_coupon( null, $use, 'credit' );
 			}
 		}
 	}
