@@ -116,3 +116,18 @@ table.gcc-my-cards {
 .gcc-gift-options p {
 	margin-bottom: 0.75em;
 }
+.gcc-card-applied {
+        opacity: 0.65;
+}
+
+.gcc-card-applied-label {
+        display: inline-block;
+        margin-left: 0.5em;
+        padding: 0.1em 0.5em;
+        border-radius: 3px;
+        background: #c6e8cd;
+        color: #1d6f3c;
+        font-size: 0.85em;
+        font-weight: 600;
+        opacity: 1;
+}

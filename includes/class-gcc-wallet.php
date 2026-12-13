@@ -71,7 +71,17 @@ class Wallet {
 			$total += Credit::get_balance( get_current_user_id() );
 		}
 
-		return $total;
+		// Cards already committed to the current cart are being spent on this
+		// very order, so they must not also appear as spendable balance. Their
+		// full balance is committed, not just the part the order total happens
+		// to need — the remainder returns as store credit after the order.
+		$pending = 0.0;
+
+		foreach ( self::$applied as $card ) {
+			$pending += (float) $card->get_available();
+		}
+
+		return round( max( 0.0, $total - $pending ), wc_get_rounding_precision() );
 	}
 
 	/**
@@ -273,6 +283,16 @@ class Wallet {
 				self::$applied[ Card::normalize_code( $card->code ) ] = $card;
 			}
 		}
+	}
+
+	/**
+	 * Whether a card is already committed to the current cart.
+	 *
+	 * @param \GCC\Card $card Card to check.
+	 * @return bool
+	 */
+	public static function is_applied( $card ) {
+		return isset( self::$applied[ Card::normalize_code( $card->code ) ] );
 	}
 
 	/**

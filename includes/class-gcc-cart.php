@@ -525,9 +525,15 @@ class Cart {
 			return;
 		}
 
+		// Cards already committed to this order are being spent by the order
+		// itself; the balance line must not count them as still available.
 		$card_total = 0.0;
 
 		foreach ( $cards as $card ) {
+			if ( Wallet::is_applied( $card ) ) {
+				continue;
+			}
+
 			$card_total += $card->get_available();
 		}
 
@@ -571,9 +577,7 @@ class Cart {
 		// no way to spend anything.
 		echo Shortcodes::redeem_form(
 			array(
-				'title'    => $logged_in
-					? __( 'Have another gift card?', 'giftcard-credit' )
-					: __( 'Have a gift card?', 'giftcard-credit' ),
+				'title'    => __( 'Have a gift card?', 'giftcard-credit' ),
 				'submit'   => __( 'Apply', 'giftcard-credit' ),
 				'redirect' => '',
 			)

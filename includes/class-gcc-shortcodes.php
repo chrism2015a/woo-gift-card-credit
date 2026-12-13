@@ -118,10 +118,13 @@ class Shortcodes {
 				<?php if ( $cards ) : ?>
 					<ul class="gcc-my-cards-list">
 						<?php foreach ( $cards as $card ) : ?>
-							<li>
+							<li<?php echo Wallet::is_applied( $card ) ? ' class="gcc-card-applied"' : ''; ?>>
 								<code><?php echo esc_html( $card->code ); ?></code>
 								&mdash;
 								<?php echo wp_kses_post( $card->format_amount( $card->get_available() ) ); ?>
+								<?php if ( Wallet::is_applied( $card ) ) : ?>
+									<span class="gcc-card-applied-label"><?php esc_html_e( 'Applied to your order', 'giftcard-credit' ); ?></span>
+								<?php endif; ?>
 							</li>
 						<?php endforeach; ?>
 					</ul>
@@ -170,9 +173,14 @@ class Shortcodes {
 			</thead>
 			<tbody>
 				<?php foreach ( $cards as $card ) : ?>
-					<tr>
+					<tr<?php echo Wallet::is_applied( $card ) ? ' class="gcc-card-applied"' : ''; ?>>
 						<td><code><?php echo esc_html( $card->code ); ?></code></td>
-						<td><?php echo wp_kses_post( $card->format_amount( $card->get_available() ) ); ?></td>
+						<td>
+							<?php echo wp_kses_post( $card->format_amount( $card->get_available() ) ); ?>
+							<?php if ( Wallet::is_applied( $card ) ) : ?>
+								<span class="gcc-card-applied-label"><?php esc_html_e( 'Applied to your order', 'giftcard-credit' ); ?></span>
+							<?php endif; ?>
+						</td>
 						<td><?php echo $card->expires_at ? esc_html( wc_format_datetime( $card->expires_at ) ) : '&mdash;'; // phpcs:ignore WordPress.Security.EscapeOutput ?></td>
 					</tr>
 				<?php endforeach; ?>

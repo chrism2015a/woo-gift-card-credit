@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.4.2
+Stable tag: 1.4.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -61,6 +61,20 @@ Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 == Changelog ==
 
+= 1.4.3 =
+Applied gift cards no longer double-count as spendable balance.
+
+After applying a card at checkout the balance line still claimed the shopper had
+the card's full amount available, so the same money appeared both as "applied to
+this order" and as spendable balance. The card list also gave no indication of
+which card was committed.
+
+- The redeem form now asks "Have a gift card?" for everyone.
+- Applied cards are subtracted from the displayed balance; once the order is
+  placed any unused remainder returns to the account as store credit.
+- Applied cards are marked "Applied to your order" in the wallet list and the
+  [gcc_my_cards] table, and styled as committed rather than hidden.
+- Removing the card puts its balance back.
 = 1.4.2 =
 Gift card codes now stay applied through checkout.
 
