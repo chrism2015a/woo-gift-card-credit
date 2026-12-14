@@ -47,6 +47,14 @@ class Cart {
 		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'capture_redemption' ), 10, 3 );
 		add_action( 'woocommerce_order_status_changed', array( __CLASS__, 'maybe_handle_status' ), 20, 4 );
 
+		// Label the hidden gift card / store credit coupons on the cart and
+		// checkout totals so the shopper can see the discount was accepted, and
+		// strip the generic "[Remove]" coupon link (removal is handled by the
+		// wallet UI — removing the hidden coupon directly would not refund the
+		// card and would leave the wallet out of sync).
+		add_filter( 'woocommerce_cart_totals_coupon_label', array( __CLASS__, 'cart_coupon_label' ), 10, 2 );
+		add_filter( 'woocommerce_cart_totals_coupon_html', array( __CLASS__, 'cart_coupon_html' ), 10, 3 );
+
 		add_action( 'wp_ajax_gcc_redeem', array( __CLASS__, 'ajax_redeem' ) );
 		add_action( 'wp_ajax_nopriv_gcc_redeem', array( __CLASS__, 'ajax_redeem' ) );
 		add_action( 'wp_ajax_gcc_remove', array( __CLASS__, 'ajax_remove' ) );
@@ -500,11 +508,63 @@ class Cart {
 	}
 
 	/**
+	 * Replace the generic "Coupon: gcc_xxx" label on the cart and checkout
+	 * totals with a human-readable gift card / store credit label, so the
+	 * shopper can see their gift card was accepted and how much it covered.
+	 *
+	 * @param string     $label  Default label.
+	 * @param \WC_Coupon $coupon Coupon object.
+	 * @return string
+	 */
+	public static function cart_coupon_label( $label, $coupon ) {
+		if ( ! $coupon instanceof \WC_Coupon ) {
+			return $label;
+		}
+
+		$code = (string) $coupon->get_code();
+
+		if ( 0 !== strpos( $code, self::COUPON_PREFIX ) ) {
+			return $label;
+		}
+
+		if ( self::COUPON_PREFIX . 'credit' === $code ) {
+			return __( 'Store credit', 'giftcard-credit' );
+		}
+
+		return __( 'Gift card', 'giftcard-credit' );
+	}
+
+	/**
+	 * Clean up the cart/checkout coupon line for our hidden coupons by dropping
+	 * the generic "[Remove]" link — removal is handled by the wallet UI, and
+	 * removing the hidden coupon directly would not refund the card and would
+	 * leave the wallet out of sync.
+	 *
+	 * @param string     $html     Full coupon HTML (amount + remove link).
+	 * @param \WC_Coupon $coupon   Coupon object.
+	 * @param string     $amount_html Discount amount HTML.
+	 * @return string
+	 */
+	public static function cart_coupon_html( $html, $coupon, $amount_html = '' ) {
+		if ( ! $coupon instanceof \WC_Coupon ) {
+			return $html;
+		}
+
+		$code = (string) $coupon->get_code();
+
+		if ( 0 !== strpos( $code, self::COUPON_PREFIX ) ) {
+			return $html;
+		}
+
+		return preg_replace( '/\s*<a\b[^>]*woocommerce-remove-coupon\b[^>]*>.*?<\/a>\s*/s', '', $html );
+	}
+
+	/**
 	 * Add gift card lines to the order totals display.
 	 *
-	 * @param array    $totals Existing totals.
-	 * @param \WC_Order $order  Order.
-	 * @param string   $context Where the totals render.
+	 * @param array     $totals  Existing totals.
+	 * @param \WC_Order $order   Order.
+	 * @param string    $context Where the totals render.
 	 * @return array
 	 */
 	public static function order_totals( $totals, $order, $context = 'view' ) {

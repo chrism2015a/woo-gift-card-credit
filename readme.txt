@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.5.0
+Stable tag: 1.5.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -60,6 +60,14 @@ No. Deactivation leaves all tables and balances intact. Data is only removed on 
 Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 == Changelog ==
+
+= 1.5.1 =
+### Fixed
+- The cart and checkout totals now label a gift card / store credit redemption as "Gift card" or "Store credit" instead of the raw hidden coupon code (`Coupon: gcc_xxxxx`), so the shopper can clearly see their gift card was accepted and how much it covered.
+- Removed the misleading "[Remove]" link from the gift card / store credit line in the cart and checkout totals. Removal is handled by the wallet UI; removing the hidden coupon directly would not refund the card and would leave the wallet out of sync.
+
+### Tests
+- Added regression tests for the cart/checkout coupon labelling and the misleading remove link. Full suite: 96 passed, 0 failed.
 
 = 1.5.0 =
 ### Fixed
