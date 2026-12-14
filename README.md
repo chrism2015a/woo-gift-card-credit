@@ -73,7 +73,7 @@ Copy any file from `templates/` into `yourtheme/giftcard-credit/` to customise i
 
 ## Releasing
 
-Version numbers follow `major.minor.patch` with these rules:
+Version numbers follow `major.minor.patch`:
 
 | Change | Bump | Example |
 | --- | --- | --- |
@@ -81,21 +81,9 @@ Version numbers follow `major.minor.patch` with these rules:
 | New feature, backwards compatible | minor → `x.N.0` | `1.0.1` → `1.1.0` |
 | Breaking change | major → `N.0.0` | `1.1.0` → `2.0.0` |
 
-When you bump the version, update **all three** places so they stay in sync:
-
-1. The `Version:` header in `giftcard-credit.php`
-2. The `GCC_VERSION` constant in `giftcard-credit.php`
-3. The `Version:` line in `readme.txt`
-
-Then tag and publish:
+Every release moves all three version locations together — the `Version:` header and the `GCC_VERSION` constant in `giftcard-credit.php`, and the `Stable tag:` line in `readme.txt`. Never edit them by hand: `bin/release.sh` rewrites all three, prepends the notes to the `== Changelog ==` section of `readme.txt`, commits, tags, pushes and publishes a GitHub release. It refuses to move backwards or to ship a half-bumped version.
 
 ```bash
-git tag -a v1.1.0 -m "v1.1.0"
-git push origin main --tags
-```
-
-`bin/release.sh` automates this: it takes the new version, rewrites the three locations, commits, tags and creates a GitHub release.
-
-```bash
-./bin/release.sh 1.1.0 "Add expiry emails"
+./bin/release.sh 1.0.1 "Fix duplicate redemption on checkout reload"
+./bin/release.sh 1.1.0 --notes-file notes.md   # multi-line notes
 ```

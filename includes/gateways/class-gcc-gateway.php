@@ -87,16 +87,24 @@ class Gateway extends \WC_Payment_Gateway {
 			return false;
 		}
 
-		if ( Wallet::available_to_shopper() <= 0 ) {
+		// Cards already committed to the cart are being spent by this very order, so
+		// they must not cancel the method out: a gift card that covers the whole order
+		// drives the total to zero and would otherwise hide the only payment method
+		// that can settle it.
+		$available = Wallet::available_to_shopper() + Wallet::applied_total();
+
+		if ( $available <= 0 ) {
 			return false;
 		}
 
 		$min = (float) Settings::get( 'min_order_total' );
 
-		if ( $min > 0 && WC()->cart->get_total( 'edit' ) < $min ) {
+		if ( $min > 0 && WC()->cart && WC()->cart->get_total( 'edit' ) < $min ) {
 			return false;
 		}
 
+		// The base class only enforces max_amount here, which this gateway does not
+		// support, so nothing is left to reject.
 		return parent::is_available();
 	}
 

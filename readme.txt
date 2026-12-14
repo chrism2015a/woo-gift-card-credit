@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.6.0
+Stable tag: 1.6.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -21,6 +21,7 @@ Gift Card & Store Credit lets you sell gift cards and lets customers spend them 
 * Redeem at checkout by code, or from cards already on the account
 * "Apply this card" links: redeem a card straight from the URL (`?code=GC-…`) on the cart, checkout or order-pay page
 * Part-spend a card and combine several cards on one order
+* Pay with a card as a payment method, even when it covers the whole order
 * Unused balance automatically becomes spendable store credit
 * Store credit can also be granted or adjusted manually by an admin
 * Full refund support that reverses cards and credit correctly
@@ -64,8 +65,22 @@ Yes. Append `?code=<the card code>` to your cart or checkout URL (for example `/
 
 Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
+= Can a customer pay with a gift card that covers the whole order? =
+
+Yes. The "Gift Card / Store Credit" payment method stays available while a card is applied, even when the card has already reduced the cart total to zero, and the order is settled through the gateway. Any unused remainder is kept on the account as store credit.
+
 == Changelog ==
 
+= 1.6.1 =
+### Fixed
+- **A gift card that covers the whole order can now be used as the payment method.** Cards already applied to the cart were subtracted from the shopper's spendable balance (so the balance line stops double-counting money that is already being spent), but the gateway's availability check used that same reduced figure. When a card covered the order in full the balance went to zero and the "Gift Card / Store Credit" method disappeared at the exact moment it was needed — the shopper saw no way to pay with the card. Availability now counts applied cards as well as the uncommitted balance.
+- `Gateway::is_available()` no longer fatals when `min_order_total` is set and there is no cart object.
+
+### Changed
+- Release tooling: `bin/release.sh` keeps the `Version:` header, the `GCC_VERSION` constant and the `Stable tag:` in `readme.txt` in lockstep, and the README's releasing section now documents the versioning contract (`x.x.N` bug fixes, `x.N.0` new features, `N.0.0` breaking changes) and the exact locations that must move together.
+
+### Tests
+- New section 23 covers gateway availability end to end: the method is offered while a card is on the account, stays available once the card has driven the cart total to zero, survives the `woocommerce_available_payment_gateways` filter, pays a fully covered order (card drained, remainder kept as store credit), is hidden from a shopper with nothing to spend, and is hidden by `min_order_total`. Full suite: **118 passed, 0 failed**.
 = 1.6.0 =
 ### Added
 - **URL redemption ("apply this card" links).** Appending `?code=<card code>` to the cart, checkout or order-pay URL now validates the card and adds it to the shopper's wallet on first load, so emailed gift cards and QR codes can carry a one-click apply link. The page then shows a success or error notice (`Gift card … applied to your order.`) above the wallet/checkout box.
