@@ -51,6 +51,7 @@ class Cart {
 		add_action( 'wp_ajax_nopriv_gcc_redeem', array( __CLASS__, 'ajax_redeem' ) );
 		add_action( 'wp_ajax_gcc_remove', array( __CLASS__, 'ajax_remove' ) );
 		add_action( 'wp_ajax_nopriv_gcc_remove', array( __CLASS__, 'ajax_remove' ) );
+		add_action( 'wp_ajax_gcc_move_to_credit', array( __CLASS__, 'ajax_move_to_credit' ) );
 
 		add_action( 'wp_enqueue_scripts', array( __CLASS__, 'assets' ) );
 		add_action( 'woocommerce_before_checkout_form', array( __CLASS__, 'checkout_notice' ) );
@@ -323,10 +324,75 @@ class Cart {
 			return;
 		}
 
+		// The gift card and store credit are applied to the cart as hidden
+		// fixed-cart coupons, so by the time the order exists they have already
+		// reduced the order total. The amounts to charge through the gateway are
+		// therefore the DISCOUNT the coupons carried — not the post-discount
+		// grand total. Clamping to the grand total broke both common cases:
+		//   - a card that covers the whole order left a $0 total, so the card
+		//     was clamped to $0 and the gateway saw "nothing applied";
+		//   - a card plus credit on a larger cart summed above the remaining
+		//     total and the gateway rejected the payment as "exceeds total".
+		//
+		// Read the actual coupon amounts off the order's coupon lines instead.
 		$card_amount  = 0.0;
 		$card_entries = array();
+		$seen         = array();
 
+		foreach ( $order->get_items( 'coupon' ) as $item ) {
+			$code = (string) $item->get_code();
+
+			if ( 0 !== strpos( $code, self::COUPON_PREFIX ) ) {
+				continue;
+			}
+
+			// The coupon line's own discount is only populated once
+			// WC_Discounts has run against it. Fall back to the coupon object's
+			// amount, which is what the hidden coupon was created with, so the
+			// capture is correct even when the line discount has not been set
+			// (e.g. an order assembled outside the normal checkout flow).
+			$discount = round( (float) $item->get_discount(), wc_get_rounding_precision() );
+
+			if ( $discount <= 0 ) {
+				$coupon_obj = new \WC_Coupon( $code );
+
+				if ( $coupon_obj->get_id() ) {
+					$discount = round( (float) $coupon_obj->get_amount(), wc_get_rounding_precision() );
+				}
+			}
+
+			if ( $discount <= 0 ) {
+				continue;
+			}
+
+			if ( self::COUPON_PREFIX . 'credit' === $code ) {
+				$card_amount_credit = $discount;
+				continue;
+			}
+
+			// A card coupon. Resolve it back to the card so the ledger records
+			// the right card id and the settle() loop can drain the right row.
+			$card = self::card_for_coupon_code( $code );
+
+			if ( $card ) {
+				$card_entries[] = array(
+					'card_id' => $card->id,
+					'code'    => $card->code,
+					'spent'   => $discount,
+				);
+				$seen[ $card->id ] = true;
+			}
+
+			$card_amount += $discount;
+		}
+
+		// Fall back to the wallet state for any applied card whose coupon line
+		// did not carry a discount (e.g. an order built without coupon lines).
 		foreach ( Wallet::applied() as $card ) {
+			if ( isset( $seen[ $card->id ] ) ) {
+				continue;
+			}
+
 			$available = $card->get_available();
 
 			if ( $available <= 0 ) {
@@ -345,17 +411,22 @@ class Cart {
 		$credit_amount = 0.0;
 
 		if ( Wallet::credit_allowed() ) {
-			$credit_amount = (float) $order->get_meta( '_gcc_credit_amount' );
+			$credit_amount = isset( $card_amount_credit ) ? $card_amount_credit : 0.0;
+
+			if ( ! $credit_amount ) {
+				$credit_amount = (float) $order->get_meta( '_gcc_credit_amount' );
+			}
 
 			if ( ! $credit_amount ) {
 				$credit_amount = min(
 					Credit::get_balance( (int) $order->get_user_id() ),
-					max( 0.0, (float) $order->get_total() )
+					max( 0.0, (float) $order->get_total() ) + $card_amount
 				);
 			}
 		}
 
-		$card_amount = round( min( $card_amount, max( 0.0, (float) $order->get_total() ) ), wc_get_rounding_precision() );
+		$card_amount = round( $card_amount, wc_get_rounding_precision() );
+		$credit_amount = round( $credit_amount, wc_get_rounding_precision() );
 
 		$order->update_meta_data( '_gcc_card_amount', $card_amount );
 		$order->update_meta_data( '_gcc_credit_amount', $credit_amount );
@@ -367,6 +438,24 @@ class Cart {
 			)
 		);
 		$order->save();
+	}
+
+	/**
+	 * Resolve a hidden card coupon code back to its card.
+	 *
+	 * @param string $code Coupon code, e.g. "gcc_ABCD…".
+	 * @return \GCC\Card|null
+	 */
+	protected static function card_for_coupon_code( $code ) {
+		$normalized = Card::normalize_code( substr( $code, strlen( self::COUPON_PREFIX ) ) );
+
+		if ( '' === $normalized ) {
+			return null;
+		}
+
+		$card = Card::find_by_code( $normalized );
+
+		return $card ? $card : null;
 	}
 
 	/**
@@ -490,10 +579,91 @@ class Cart {
 	}
 
 	/**
+	 * AJAX: move a gift card's balance into the shopper's store credit.
+	 *
+	 * Lets a customer consolidate a card they are not ready to spend into the
+	 * spendable account credit pool, without redeeming it against an order.
+	 */
+	public static function ajax_move_to_credit() {
+		check_ajax_referer( 'gcc_redeem', 'nonce' );
+
+		if ( ! is_user_logged_in() ) {
+			wp_send_json_error( array( 'message' => __( 'Please log in to move a gift card to store credit.', 'giftcard-credit' ) ) );
+		}
+
+		if ( ! Settings::is( 'credit_enabled' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Store credit is not enabled.', 'giftcard-credit' ) ) );
+		}
+
+		$code = isset( $_REQUEST['code'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['code'] ) ) : '';
+
+		if ( '' === $code ) {
+			wp_send_json_error( array( 'message' => __( 'Please enter a gift card code.', 'giftcard-credit' ) ) );
+		}
+
+		$user_id = get_current_user_id();
+		$card    = Card::find_by_code( Card::normalize_code( $code ) );
+
+		if ( ! $card ) {
+			wp_send_json_error( array( 'message' => __( 'That gift card code was not found.', 'giftcard-credit' ) ) );
+		}
+
+		// Only the owner of the card (or an unclaimed card being claimed by this
+		// shopper) may move its balance.
+		if ( $card->user_id && (int) $card->user_id !== $user_id ) {
+			wp_send_json_error( array( 'message' => __( 'That gift card belongs to another account.', 'giftcard-credit' ) ) );
+		}
+
+		if ( ! $card->is_redeemable() ) {
+			wp_send_json_error( array( 'message' => __( 'That gift card is no longer active.', 'giftcard-credit' ) ) );
+		}
+
+		$amount = $card->get_available();
+
+		if ( $amount <= 0 ) {
+			wp_send_json_error( array( 'message' => __( 'That gift card has no remaining balance.', 'giftcard-credit' ) ) );
+		}
+
+		$moved = Credit::transfer_from_card(
+			$card,
+			$amount,
+			array(
+				'notes' => __( 'Moved to store credit from the account page.', 'giftcard-credit' ),
+			)
+		);
+
+		if ( $moved <= 0 ) {
+			wp_send_json_error( array( 'message' => __( 'The gift card balance could not be moved.', 'giftcard-credit' ) ) );
+		}
+
+		// The card is now drained; drop it from the cart wallet so a stale
+		// reference is not offered again.
+		Wallet::remove_code( $card->code );
+
+		self::sync();
+
+		wp_send_json_success(
+			array(
+				'message'   => sprintf(
+					/* translators: %s: amount moved */
+					__( '%s has been added to your store credit.', 'giftcard-credit' ),
+					wp_strip_all_tags( wc_price( $moved ) )
+				),
+				'credit'    => Credit::get_balance( $user_id ),
+				'available' => Wallet::available_to_shopper(),
+			)
+		);
+	}
+
+	/**
 	 * Enqueue front-end assets.
 	 */
 	public static function assets() {
-		if ( ! is_cart() && ! is_checkout() ) {
+		// The front-end script powers the redeem form, the move-to-credit action
+		// and the gift options on the product page, so it is needed on the cart,
+		// checkout, my-account wallet endpoint and single product pages too — not
+		// just the cart and checkout.
+		if ( ! self::needs_front_assets() ) {
 			return;
 		}
 
@@ -520,6 +690,24 @@ class Cart {
 				),
 			)
 		);
+	}
+
+	/**
+	 * Whether the current page needs the front-end script and styles.
+	 *
+	 * @return bool
+	 */
+	protected static function needs_front_assets() {
+		if ( is_cart() || is_checkout() || is_product() ) {
+			return true;
+		}
+
+		// My Account wallet endpoint.
+		if ( function_exists( 'is_account_page' ) && is_account_page() ) {
+			return true;
+		}
+
+		return false;
 	}
 
 	/**

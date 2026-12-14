@@ -53,6 +53,42 @@
 			submitCode( $( this ) );
 		} );
 
+		// Move a gift card's balance into store credit from the account panel.
+		$( document ).on( 'click', '.gcc-move-to-credit', function () {
+			var $btn = $( this );
+			var $msg = $btn.closest( '.gcc-account-panel' ).find( '.gcc-form-message' );
+			var code = $btn.data( 'code' );
+
+			if ( ! code ) {
+				return;
+			}
+
+			$btn.prop( 'disabled', true );
+			message( $msg, gccFront.i18n.applying, 'success' );
+
+			$.post( gccFront.ajaxUrl, {
+				action: 'gcc_move_to_credit',
+				nonce: gccFront.nonce,
+				code: code
+			} )
+				.done( function ( res ) {
+					if ( res && res.success ) {
+						message( $msg, res.data.message, 'success' );
+						// Reload so the card list and credit balance refresh.
+						window.setTimeout( function () {
+							window.location.reload();
+						}, 800 );
+					} else {
+						message( $msg, ( res && res.data && res.data.message ) || gccFront.i18n.error, 'error' );
+						$btn.prop( 'disabled', false );
+					}
+				} )
+				.fail( function () {
+					message( $msg, gccFront.i18n.error, 'error' );
+					$btn.prop( 'disabled', false );
+				} );
+		} );
+
 		// Toggle the gift recipient fields on the product page.
 		$( document ).on( 'change', '#gcc-is-gift', function () {
 			$( '#gcc-gift-fields' ).prop( 'hidden', ! this.checked );

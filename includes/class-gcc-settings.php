@@ -51,7 +51,6 @@ class Settings {
 			'min_order_total'        => 0,
 			'allow_partial_redeem'   => 'yes',
 			'combine_with_other'     => 'yes',
-			'card_is_payment_method' => 'no',
 
 			// Store credit.
 			'credit_enabled'         => 'yes',

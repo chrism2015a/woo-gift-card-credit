@@ -21,8 +21,125 @@ class Shortcodes {
 		add_shortcode( 'gcc_balance', array( __CLASS__, 'balance' ) );
 		add_shortcode( 'gcc_redeem_form', array( __CLASS__, 'redeem_form' ) );
 		add_shortcode( 'gcc_my_cards', array( __CLASS__, 'my_cards' ) );
+		add_shortcode( 'gcc_account', array( __CLASS__, 'account_panel' ) );
 
 		add_action( 'woocommerce_after_order_notes', array( __CLASS__, 'checkout_note' ) );
+
+		// Add a "Gift cards & credit" tab to the WooCommerce My Account area so
+		// customers can manage their cards and store credit without needing a
+		// shortcode placed on a page.
+		add_filter( 'woocommerce_account_menu_items', array( __CLASS__, 'account_menu_item' ) );
+		add_action( 'woocommerce_account_gcc-wallet_endpoint', array( __CLASS__, 'account_endpoint_content' ) );
+		add_action( 'init', array( __CLASS__, 'add_endpoint' ) );
+	}
+
+	/**
+	 * Register the my-account endpoint used by the wallet panel.
+	 */
+	public static function add_endpoint() {
+		add_rewrite_endpoint( 'gcc-wallet', EP_PAGES );
+	}
+
+	/**
+	 * Add the wallet tab to the My Account menu.
+	 *
+	 * @param array $items Menu items.
+	 * @return array
+	 */
+	public static function account_menu_item( $items ) {
+		$position = array_search( 'dashboard', array_keys( $items ), true );
+
+		if ( false === $position ) {
+			$items['gcc-wallet'] = __( 'Gift cards & credit', 'giftcard-credit' );
+			return $items;
+		}
+
+		$label = __( 'Gift cards & credit', 'giftcard-credit' );
+		$prefix = array_slice( $items, 0, $position, true );
+		$others = array_slice( $items, $position, null, true );
+
+		return array_merge( $prefix, array( 'gcc-wallet' => $label ), $others );
+	}
+
+	/**
+	 * Render the wallet panel on the my-account endpoint.
+	 */
+	public static function account_endpoint_content() {
+		echo self::account_panel();
+	}
+
+	/**
+	 * [gcc_account] — the full wallet management panel: balance, card list with
+	 * a "move to store credit" action, and the credit balance.
+	 *
+	 * @param array $atts Shortcode attributes.
+	 * @return string
+	 */
+	public static function account_panel( $atts = array() ) {
+		if ( ! is_user_logged_in() ) {
+			return '<p class="gcc-empty">' . esc_html__( 'Please log in to view your gift cards and store credit.', 'giftcard-credit' ) . '</p>';
+		}
+
+		$cards  = Wallet::shopper_cards();
+		$credit = Credit::get_balance( get_current_user_id() );
+
+		ob_start();
+		?>
+		<div class="gcc-account-panel">
+			<div class="gcc-account-balance">
+				<p class="gcc-account-credit">
+					<?php
+					printf(
+						/* translators: %s: credit amount */
+						esc_html__( 'Store credit: %s', 'giftcard-credit' ),
+						'<strong>' . wp_kses_post( wc_price( $credit ) ) . '</strong>'
+					);
+					?>
+				</p>
+				<p class="gcc-account-hint"><?php esc_html_e( 'Store credit is applied automatically at checkout and never expires unless your store sets an expiry.', 'giftcard-credit' ); ?></p>
+			</div>
+
+			<?php if ( empty( $cards ) ) : ?>
+				<p class="gcc-empty"><?php esc_html_e( 'You have no unused gift cards.', 'giftcard-credit' ); ?></p>
+			<?php else : ?>
+				<table class="shop_table gcc-my-cards">
+					<thead>
+						<tr>
+							<th><?php esc_html_e( 'Code', 'giftcard-credit' ); ?></th>
+							<th><?php esc_html_e( 'Balance', 'giftcard-credit' ); ?></th>
+							<th><?php esc_html_e( 'Expires', 'giftcard-credit' ); ?></th>
+							<th><?php esc_html_e( 'Actions', 'giftcard-credit' ); ?></th>
+						</tr>
+					</thead>
+					<tbody>
+						<?php foreach ( $cards as $card ) : ?>
+							<tr<?php echo Wallet::is_applied( $card ) ? ' class="gcc-card-applied"' : ''; ?>>
+								<td><code><?php echo esc_html( $card->code ); ?></code></td>
+								<td>
+									<?php echo wp_kses_post( $card->format_amount( $card->get_available() ) ); ?>
+									<?php if ( Wallet::is_applied( $card ) ) : ?>
+										<span class="gcc-card-applied-label"><?php esc_html_e( 'Applied to your order', 'giftcard-credit' ); ?></span>
+									<?php endif; ?>
+								</td>
+								<td><?php echo $card->expires_at ? esc_html( wc_format_datetime( $card->expires_at ) ) : '&mdash;'; // phpcs:ignore WordPress.Security.EscapeOutput ?></td>
+								<td>
+									<?php if ( Settings::is( 'credit_enabled' ) && $card->is_redeemable() && ! Wallet::is_applied( $card ) ) : ?>
+										<button type="button" class="button gcc-move-to-credit" data-code="<?php echo esc_attr( $card->code ); ?>">
+											<?php esc_html_e( 'Move to store credit', 'giftcard-credit' ); ?>
+										</button>
+									<?php endif; ?>
+								</td>
+							</tr>
+						<?php endforeach; ?>
+					</tbody>
+				</table>
+			<?php endif; ?>
+
+			<div class="gcc-form-message" role="status" aria-live="polite"></div>
+		</div>
+		<?php
+
+		return ob_get_clean();
 	}
 
 	/**

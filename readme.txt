@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.4.4
+Stable tag: 1.5.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -61,6 +61,21 @@ Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 == Changelog ==
 
+= 1.5.0 =
+### Fixed
+- Gift card and store credit are now actually charged at checkout. Previously `Cart::capture_redemption()` clamped the recorded card amount to the order's *post-discount* grand total, even though the card/credit had already been applied to the cart as hidden coupons that reduced that total. This broke the two most common cases: a card that fully covered the order (leftover → $0 total → card clamped to $0, gateway saw "nothing applied") and a card-plus-credit order on a larger cart (card+credit summed above the remaining total, gateway rejected with "The gift card amount exceeds the order total").
+- The gateway's total-overrun check now compares the charged amount against the order's discount total (with the grand total as a floor for hand-built orders), so legitimate partial and full-coverage redemptions go through.
+
+### Added
+- Storefront wallet management: a new "Gift cards & credit" tab in the WooCommerce My Account area (and a `[gcc_account]` shortcode) that lists the shopper's cards, shows their store credit balance, and lets a customer move a gift card's balance into store credit with one click.
+- `Credit::transfer_from_card()` is now wired to a front-end AJAX action (`gcc_move_to_credit`) with ownership checks, so customers can consolidate a card they are not ready to spend without redeeming it against an order.
+
+### Changed
+- Front-end script and styles now enqueue on the My Account wallet endpoint and single product pages too (not just cart and checkout), so the wallet actions and gift options work everywhere they appear.
+- Removed the unused `card_is_payment_method` setting and its dead conditional in the gateway payment fields.
+
+### Tests
+- Added regression tests for the payment fix (card fully covers order; card plus credit on a larger cart) and the new storefront wallet UI. Full suite: 91 passed, 0 failed.
 = 1.4.4 =
 - Fix: store credit is no longer silently dropped when a gift card is also applied to the same order. The cart sync now measures credit against the undiscounted total before applying card coupons, so card + credit combine correctly (e.g. $200 cart with a $100 card and $25 credit now totals $75).
 = 1.4.3 =
