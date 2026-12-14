@@ -14,6 +14,21 @@ Requires WordPress 6.4+ and WooCommerce 7.0+. Tested against WooCommerce 11.3.
 
 **Refunds reverse cleanly** — cancelling or refunding an order puts the spent amount back on the card and reverses any credit that was banked from it.
 
+## Registered as a WooCommerce payment method
+
+A gift card is not just a cart discount — it is a real payment method, registered in the two places WooCommerce looks for one:
+
+| Registration | What it enables | Where |
+| --- | --- | --- |
+| `woocommerce_payment_gateways` filter | Classic checkout, the order-pay page, refunds, and the gateway's own settings under **WooCommerce → Settings → Payments** | `Plugin::add_gateway()` |
+| Blocks `PaymentMethodRegistry` | The block-based Cart and Checkout, which render payment methods from their own JavaScript registry and never see `woocommerce_payment_gateways` | `Blocks::register_payment_method()` + `assets/js/blocks/giftcard.js` |
+
+Both must be present. Missing the second one is the classic "the gift card works everywhere except the block checkout" symptom, because the gateway is silently absent there with no error.
+
+The gateway id is `Gateway::GATEWAY_ID` (`gcc_giftcard`). It keys the order's `_payment_method`, the gateway settings option and the block integration name, so it must not change once released.
+
+**Gift Cards → Settings** shows a registration status notice: if either registration is missing it says so instead of leaving you to guess why checkout has no gift card option.
+
 ## How the money is tracked
 
 Two separate stores, both backed by custom tables:

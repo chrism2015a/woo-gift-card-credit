@@ -47,6 +47,45 @@ class Blocks {
 	}
 
 	/**
+	 * The gateway id, so the block integration and the gateway cannot drift apart.
+	 *
+	 * @return string
+	 */
+	public static function gateway_id() {
+		return Gateways\Gateway::GATEWAY_ID;
+	}
+
+	/**
+	 * Whether the Checkout block integration is live.
+	 *
+	 * True when the plugin added the integration to the Blocks registry, which is
+	 * the only way a payment method reaches a block-based checkout.
+	 *
+	 * @return bool
+	 */
+	public static function is_registered() {
+		if ( ! class_exists( \Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry::class ) ) {
+			return false;
+		}
+
+		$registry = \Automattic\WooCommerce\Blocks\Package::container()->get(
+			\Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry::class
+		);
+
+		if ( ! $registry ) {
+			return false;
+		}
+
+		foreach ( $registry->get_all_registered() as $integration ) {
+			if ( self::gateway_id() === $integration->get_name() ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * Register the script that renders the payment method.
 	 *
 	 * Registered rather than enqueued here: WooCommerce pulls the handles of all

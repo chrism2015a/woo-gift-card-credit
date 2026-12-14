@@ -20,10 +20,23 @@ defined( 'ABSPATH' ) || exit;
 class Gateway extends \WC_Payment_Gateway {
 
 	/**
+	 * Gateway id.
+	 *
+	 * WooCommerce keys the payment method on this string everywhere it matters:
+	 * the `woocommerce_payment_gateways` list, the order's `_payment_method`,
+	 * `WC_Payment_Gateways::instance()->gateway_id`, and the name the Checkout
+	 * block integration must register under. Changing it orphans every existing
+	 * order and hides the block checkout option.
+	 *
+	 * @var string
+	 */
+	const GATEWAY_ID = 'gcc_giftcard';
+
+	/**
 	 * Constructor.
 	 */
 	public function __construct() {
-		$this->id                 = 'gcc_giftcard';
+		$this->id                 = self::GATEWAY_ID;
 		$this->method_title       = __( 'Gift Card / Store Credit', 'giftcard-credit' );
 		$this->method_description = __( 'Accept gift cards and store credit. Unused gift card balance stays on the customer account.', 'giftcard-credit' );
 		$this->has_fields         = true;

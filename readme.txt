@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.6.1
+Stable tag: 1.7.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -18,6 +18,7 @@ Gift Card & Store Credit lets you sell gift cards and lets customers spend them 
 
 * Sell gift cards as ordinary WooCommerce products
 * Unique, readable gift card codes with a configurable character set
+* Registered as a WooCommerce payment method: works on the classic checkout, the block checkout and the order-pay page
 * Redeem at checkout by code, or from cards already on the account
 * "Apply this card" links: redeem a card straight from the URL (`?code=GC-…`) on the cart, checkout or order-pay page
 * Part-spend a card and combine several cards on one order
@@ -69,8 +70,26 @@ Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 Yes. The "Gift Card / Store Credit" payment method stays available while a card is applied, even when the card has already reduced the cart total to zero, and the order is settled through the gateway. Any unused remainder is kept on the account as store credit.
 
+= Is the gift card a real WooCommerce payment method? =
+
+Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it appears under WooCommerce → Settings → Payments, settles orders, supports refunds and works on the order-pay page. It is also registered with the WooCommerce Blocks `PaymentMethodRegistry`, which is what makes it appear on the block-based Cart and Checkout. Gift Cards → Settings shows a status notice confirming both registrations are live.
+
 == Changelog ==
 
+= 1.7.0 =
+Gift cards and store credit are now first-class WooCommerce payment methods, and the plugin says so where you can check it.
+
+They already were, functionally — the gateway is added to `woocommerce_payment_gateways` and separately to the Blocks `PaymentMethodRegistry`. What was missing was any way to *see* that, so a store with a broken registration looked exactly like "the gift card is not an option at checkout" with no clue why.
+
+### Added
+- `Gateway::GATEWAY_ID` constant (`gcc_giftcard`), so the id that keys the order's `_payment_method`, the gateway settings option and the block integration name lives in one place instead of a string literal in the constructor.
+- `Plugin::registration_status()` reports whether each registration is live: the WooCommerce gateway list (classic checkout, order-pay page, refunds) and the Blocks `PaymentMethodRegistry` (block Cart and Checkout, which never reads `woocommerce_payment_gateways`).
+- `Blocks::is_registered()` and `Blocks::gateway_id()` for the same question from the block side.
+- A registration status notice on **Gift Cards → Settings**: green when both are live, amber with the missing one named when not.
+- README section "Registered as a WooCommerce payment method" and a readme.txt FAQ entry documenting the two registrations and why both are required.
+
+### Tests
+- New section 24 covers payment method registration: the gateway id constant matches the instance, the gateway class is added to `woocommerce_payment_gateways` (and not added when the gateway is disabled), both registrations report as live, and the settings screen renders the status naming the gateway id. Full suite: **128 passed, 0 failed**.
 = 1.6.1 =
 ### Fixed
 - **A gift card that covers the whole order can now be used as the payment method.** Cards already applied to the cart were subtracted from the shopper's spendable balance (so the balance line stops double-counting money that is already being spent), but the gateway's availability check used that same reduced figure. When a card covered the order in full the balance went to zero and the "Gift Card / Store Credit" method disappeared at the exact moment it was needed — the shopper saw no way to pay with the card. Availability now counts applied cards as well as the uncommitted balance.

@@ -31,6 +31,8 @@ class Settings_Screen {
 		<div class="wrap gcc-wrap">
 			<h1><?php esc_html_e( 'Gift Card & Store Credit Settings', 'giftcard-credit' ); ?></h1>
 
+			<?php self::render_registration_status(); ?>
+
 			<form method="post" action="options.php">
 				<?php
 				settings_fields( self::GROUP );
@@ -40,6 +42,55 @@ class Settings_Screen {
 			</form>
 		</div>
 		<?php
+	}
+
+	/**
+	 * Show where the payment method is registered.
+	 *
+	 * A gift card has to be registered in two independent places to work
+	 * everywhere: WooCommerce's gateway list (classic checkout, order payment,
+	 * refunds) and the Blocks payment method registry (block Cart and Checkout).
+	 * Surfacing both turns "the gift card is not an option at checkout" into a
+	 * diagnosable state.
+	 */
+	protected static function render_registration_status() {
+		$rows = \GCC\Plugin::registration_status();
+
+		if ( ! $rows ) {
+			return;
+		}
+
+		$ok = true;
+
+		foreach ( $rows as $row ) {
+			$ok = $ok && $row['registered'];
+		}
+
+		printf(
+			'<div class="notice %s"><p><strong>%s</strong></p>',
+			$ok ? 'notice-success is-dismissible' : 'notice-warning',
+			esc_html( $ok ? __( 'Payment method registered.', 'giftcard-credit' ) : __( 'Payment method registration is incomplete.', 'giftcard-credit' ) )
+		);
+
+		echo '<ul style="margin:4px 0 0 20px;list-style:disc">';
+
+		foreach ( $rows as $row ) {
+			printf(
+				'<li>%s <code>%s</code></li>',
+				esc_html( $row['registered'] ? '✓' : '✗' ),
+				esc_html( $row['label'] . ( $row['detail'] ? ' — ' . $row['detail'] : '' ) )
+			);
+		}
+
+		echo '</ul>';
+
+		if ( ! $ok ) {
+			echo '<p>';
+			echo esc_html__( 'Enable the checkout gateway below and make sure WooCommerce and WooCommerce Blocks are active. The method is added to WooCommerce’s payment gateways through the woocommerce_payment_gateways filter, and to the block checkout through the Blocks payment method registry.', 'giftcard-credit' );
+			echo '</p>';
+		}
+
+		echo '</div>';
 	}
 
 	/**

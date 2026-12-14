@@ -80,6 +80,50 @@ class Plugin {
 	}
 
 	/**
+	 * Where the payment method is registered, for the admin diagnostics screen.
+	 *
+	 * A gift card is a real WooCommerce payment method: it is added to
+	 * `woocommerce_payment_gateways` (which is what makes it appear under
+	 * WooCommerce → Settings → Payments and settle orders) and, separately, to the
+	 * Blocks `PaymentMethodRegistry` (without which the block checkout never
+	 * renders it). Both are reported here so a missing one is visible instead of
+	 * looking like a checkout bug.
+	 *
+	 * @return array<int,array{label:string,registered:bool,detail:string}>
+	 */
+	public static function registration_status() {
+		$rows   = array();
+		$id     = Gateways\Gateway::GATEWAY_ID;
+		$loaded = array();
+
+		if ( class_exists( \WC_Payment_Gateways::class ) ) {
+			$gateways = \WC_Payment_Gateways::instance()->payment_gateways;
+
+			foreach ( (array) $gateways as $gateway ) {
+				if ( is_object( $gateway ) && isset( $gateway->id ) ) {
+					$loaded[] = $gateway->id;
+				}
+			}
+		}
+
+		$rows[] = array(
+			'label'      => __( 'WooCommerce payment gateway', 'giftcard-credit' ),
+			'registered' => in_array( $id, $loaded, true ),
+			'detail'     => $id,
+		);
+
+		if ( class_exists( \Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry::class ) ) {
+			$rows[] = array(
+				'label'      => __( 'Checkout block payment method', 'giftcard-credit' ),
+				'registered' => Blocks::is_registered(),
+				'detail'     => __( 'Required for the block-based Cart and Checkout.', 'giftcard-credit' ),
+			);
+		}
+
+		return $rows;
+	}
+
+	/**
 	 * Register WooCommerce hooks.
 	 */
 	public function woocommerce() {
