@@ -183,13 +183,20 @@ class Wallet {
 			return new \WP_Error( 'gcc_limit', sprintf( __( 'You can only use %d gift cards per order.', 'giftcard-credit' ), $limit ) );
 		}
 
+		// Only refuse when the order actually falls below the minimum. The old check
+		// refused every code whenever a minimum was set, comparing nothing.
 		$min = (float) Settings::get( 'min_order_total' );
 
-		if ( $min > 0 ) {
-			$total = WC()->cart ? wc_price( WC()->cart->get_total( 'edit' ) ) : '';
-
+		if ( $min > 0 && WC()->cart && (float) WC()->cart->get_total( 'edit' ) < $min ) {
 			/* translators: 1: minimum amount, 2: current total */
-			return new \WP_Error( 'gcc_min_total', sprintf( __( 'Gift cards require a minimum order of %1$s. Your order is %2$s.', 'giftcard-credit' ), wc_price( $min ), $total ) );
+			return new \WP_Error(
+				'gcc_min_total',
+				sprintf(
+					__( 'Gift cards require a minimum order of %1$s. Your order is %2$s.', 'giftcard-credit' ),
+					wc_price( $min ),
+					wc_price( WC()->cart->get_total( 'edit' ) )
+				)
+			);
 		}
 
 		return $card;

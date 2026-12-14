@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.7.0
+Stable tag: 1.7.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -76,6 +76,17 @@ Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it app
 
 == Changelog ==
 
+= 1.7.1 =
+Fixes for the "gift card removes itself when it covers the whole order" report, plus two adjacent bugs found while verifying it.
+
+### Fixed
+- **The card no longer drops off a fully-covered order.** `do_sync()` runs on `woocommerce_after_calculate_totals`, i.e. after the totals and discounts were already computed, so `get_total('edit')` there returned the *discounted* total. A card covering the whole order looked like a £0 order, the early return fired, and the coupon applied on the previous request was removed — the card flickered off and on as the cart recalculated. The plugin's own coupon discounts are now added back before the total is compared, so the undiscounted order total is what drives the redemption maths.
+- **The wallet is recovered inside `do_sync()` itself.** On Store API requests (the block checkout) `woocommerce_init` runs before the session is available, so the old `woocommerce_init`-only restore left the wallet empty and sync cleared the coupons and gave up. `do_sync()` now calls `Wallet::restore_session()` up front, so the wallet is always in step with the session-held codes.
+- **`min_order_total` no longer locks every shopper out.** The check refused *every* code whenever a minimum was set, comparing nothing. It now only refuses when the cart total is actually below the minimum.
+- **Disabled coupons are reported, not silently swallowed.** `apply_coupon()` refuses when WooCommerce's "Enable the use of coupon codes" setting is off; the plugin previously returned success anyway, telling the shopper the card was applied while the total stayed full price. `apply_card_coupon()` now returns the real result, and the redeem AJAX endpoint reports the failure and rolls the code back instead of claiming success.
+
+### Tests
+- New sections 25–28 in `verify_all.php`: full-coverage card survives repeated recalculations, wallet recovered from the session inside `do_sync()`, `min_order_total` accepts above / refuses below the minimum, no coupon lands (and the total stays full price) when coupons are disabled, and store credit + card still combine to zero on one order. 142 assertions pass.
 = 1.7.0 =
 Gift cards and store credit are now first-class WooCommerce payment methods, and the plugin says so where you can check it.
 

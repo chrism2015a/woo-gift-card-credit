@@ -353,13 +353,28 @@ class Cart {
 	 * they trigger do not re-enter sync().
 	 */
 	protected static function do_sync() {
+		// The session is loaded by the time totals are calculated on every kind of
+		// request, including the Store API requests the block checkout uses (where
+		// woocommerce_init runs before the session is available). Restoring here
+		// keeps the wallet in step with the cart on those requests, instead of
+		// clearing the coupons and giving up.
+		Wallet::restore_session();
+
 		self::clear_coupons();
 
 		// Snapshot the undiscounted total BEFORE any coupon is applied. Each
 		// apply_coupon() below recalculates the cart immediately, so anything
 		// computed from the live cart afterwards would already include the
 		// discounts applied so far and the remaining amount would collapse.
+		//
+		// The coupon totals are added back because this runs after the totals were
+		// already worked out: get_total('edit') still carries this round's
+		// gift card / credit discount. Without the add-back a card covering the
+		// whole order looks like a £0 order, the early return below fires, and the
+		// coupon just applied in the previous request is dropped — the card then
+		// flickers off and on as the cart recalculates.
 		$order_total = (float) WC()->cart->get_total( 'edit' );
+		$order_total += self::applied_gcc_discount_total();
 
 		if ( $order_total <= 0 ) {
 			return;
@@ -399,6 +414,32 @@ class Cart {
 	}
 
 	/**
+	 * Total discount the plugin's own coupons currently carry on the cart.
+	 *
+	 * Used to recover the undiscounted order total in do_sync(), which runs after
+	 * the totals were already calculated.
+	 *
+	 * @return float
+	 */
+	protected static function applied_gcc_discount_total() {
+		if ( ! WC()->cart ) {
+			return 0.0;
+		}
+
+		$total = 0.0;
+
+		foreach ( WC()->cart->get_coupons() as $code => $coupon ) {
+			if ( 0 !== strpos( $code, self::COUPON_PREFIX ) ) {
+				continue;
+			}
+
+			$total += (float) WC()->cart->get_coupon_discount_amount( $code, false );
+		}
+
+		return round( $total, wc_get_rounding_precision() );
+	}
+
+	/**
 	 * Create or refresh the hidden coupon carrying $use, and put it on the cart.
 	 *
 	 * @param \GCC\Card|null $card Card, or null for store credit.
@@ -431,10 +472,18 @@ class Cart {
 		$applied = in_array( $code, array_keys( (array) WC()->cart->get_coupons() ), true );
 
 		if ( ! $applied && self::$mutating ) {
-			WC()->cart->apply_coupon( $code );
+			// apply_coupon() is what actually puts the code on the cart, and it
+			// refuses when WooCommerce's "Enable the use of coupon codes" setting is
+			// off. Reporting success anyway would tell the shopper the card is on the
+			// order while the total stays full price.
+			if ( ! WC()->cart->apply_coupon( $code ) ) {
+				return false;
+			}
+
+			$applied = true;
 		}
 
-		return $applied || self::$mutating;
+		return $applied;
 	}
 
 	/**
@@ -736,6 +785,20 @@ class Cart {
 
 		self::sync();
 
+		// A card is only "applied" once its coupon is actually on the cart. When
+		// WooCommerce's "Enable the use of coupon codes" setting is off, apply_coupon()
+		// refuses and the total stays full price — telling the shopper the card was
+		// applied would be a lie, so report the failure instead.
+		if ( ! WC()->cart || ! self::cart_has_gcc_coupons() ) {
+			Wallet::remove_code( $code );
+
+			wp_send_json_error(
+				array(
+					'message' => __( 'Gift cards could not be applied to this order. Please enable coupon codes in WooCommerce settings, or contact the store.', 'giftcard-credit' ),
+				)
+			);
+		}
+
 		wp_send_json_success(
 			array(
 				'message'   => __( 'Gift card applied.', 'giftcard-credit' ),
@@ -743,6 +806,25 @@ class Cart {
 				'available' => Wallet::available_to_shopper(),
 			)
 		);
+	}
+
+	/**
+	 * Whether the cart currently carries any of the plugin's hidden coupons.
+	 *
+	 * @return bool
+	 */
+	protected static function cart_has_gcc_coupons() {
+		if ( ! WC()->cart ) {
+			return false;
+		}
+
+		foreach ( WC()->cart->get_coupons() as $code => $coupon ) {
+			if ( 0 === strpos( $code, self::COUPON_PREFIX ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
