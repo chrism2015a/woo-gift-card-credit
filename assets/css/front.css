@@ -69,6 +69,20 @@
 	color: #00a32a;
 }
 
+/* Outcome of a redemption triggered from a ?code= link on the cart or checkout. */
+.gcc-url-result {
+	margin: 0 0 1em;
+	padding: 0.6em 0.8em;
+	border-left: 4px solid #00a32a;
+	background: #edf7ee;
+	font-size: 0.95em;
+}
+
+.gcc-url-result.is-error {
+	border-left-color: #b32d2e;
+	background: #fcf0f0;
+}
+
 .gcc-my-cards-list {
 	margin: 0 0 1em;
 	padding-left: 1.2em;

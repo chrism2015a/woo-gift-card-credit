@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.5.1
+Stable tag: 1.6.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -19,6 +19,7 @@ Gift Card & Store Credit lets you sell gift cards and lets customers spend them 
 * Sell gift cards as ordinary WooCommerce products
 * Unique, readable gift card codes with a configurable character set
 * Redeem at checkout by code, or from cards already on the account
+* "Apply this card" links: redeem a card straight from the URL (`?code=GC-…`) on the cart, checkout or order-pay page
 * Part-spend a card and combine several cards on one order
 * Unused balance automatically becomes spendable store credit
 * Store credit can also be granted or adjusted manually by an admin
@@ -55,12 +56,27 @@ Only if you allow guest redemption in the settings. By default store credit requ
 
 No. Deactivation leaves all tables and balances intact. Data is only removed on uninstall if you explicitly opt in with the `gcc_purge_data_on_uninstall` filter.
 
+= Can I email a gift card with a one-click "apply" link? =
+
+Yes. Append `?code=<the card code>` to your cart or checkout URL (for example `/checkout/?code=GC-XXXX-XXXX-XXXX-XXXX`) and the card is added to the shopper's wallet when the page loads, with a notice confirming it was applied. The code survives the canonical redirect and a page reload will not apply it twice.
+
 = Does it work with HPOS? =
 
 Yes, the plugin declares compatibility with WooCommerce custom order tables.
 
 == Changelog ==
 
+= 1.6.0 =
+### Added
+- **URL redemption ("apply this card" links).** Appending `?code=<card code>` to the cart, checkout or order-pay URL now validates the card and adds it to the shopper's wallet on first load, so emailed gift cards and QR codes can carry a one-click apply link. The page then shows a success or error notice (`Gift card … applied to your order.`) above the wallet/checkout box.
+- `Cart::CODE_QUERY_VAR`, `Cart::allow_code_query_arg()` (registers `code` as a public + canonical query var so `redirect_canonical()` stops stripping it), `Cart::maybe_autoload_code()` on `template_redirect`, and `Cart::load_code_from_request()` which performs the redemption and records the outcome.
+- Codes already handled during a request are remembered per-request, so a reload or a canonical redirect cannot apply the same card twice.
+
+### Changed
+- The URL redemption path now echoes back the code exactly as it was sent rather than the internal normalized form.
+
+### Tests
+- New section 22 covers URL redemption end to end: code created with a grouped code, `code` registered as a public/canonical query var, the code surviving the canonical redirect, existing query vars left alone, a messy (`lowercase`, space-separated) `?code=` value normalising to the stored card, session persistence, reload idempotency, the shopper-facing success notice, unknown codes refused, another account's card refused, the linked card reducing the cart total, and no redemption when `?code=` is absent. Full suite: **110 passed, 0 failed**.
 = 1.5.1 =
 ### Fixed
 - The cart and checkout totals now label a gift card / store credit redemption as "Gift card" or "Store credit" instead of the raw hidden coupon code (`Coupon: gcc_xxxxx`), so the shopper can clearly see their gift card was accepted and how much it covered.

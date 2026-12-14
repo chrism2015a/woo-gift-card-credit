@@ -22,6 +22,16 @@ class Cart {
 	const COUPON_PREFIX = 'gcc_';
 
 	/**
+	 * Query-string parameter that carries a gift card code into the cart or checkout.
+	 *
+	 * Makes "apply this card" links and QR codes work: the code is validated and
+	 * added to the shopper's wallet on first load.
+	 *
+	 * @var string
+	 */
+	const CODE_QUERY_VAR = 'code';
+
+	/**
 	 * Whether a sync is already running, to stop it re-entering itself.
 	 *
 	 * @var bool
@@ -63,6 +73,123 @@ class Cart {
 
 		add_action( 'wp_enqueue_scripts', array( __CLASS__, 'assets' ) );
 		add_action( 'woocommerce_before_checkout_form', array( __CLASS__, 'checkout_notice' ) );
+
+		// Accept a gift card code from the URL (?code=GC-XXXX-…) on cart and checkout.
+		add_filter( 'query_args', array( __CLASS__, 'allow_code_query_arg' ), 20 );
+		add_action( 'template_redirect', array( __CLASS__, 'maybe_autoload_code' ), 1 );
+		add_action( 'woocommerce_before_cart', array( __CLASS__, 'url_result_notice' ) );
+	}
+
+	/**
+	 * Codes already handled during this request, keyed by normalized code.
+	 *
+	 * @var array<string,true>
+	 */
+	protected static $loaded_codes = array();
+
+	/**
+	 * Outcome of the URL redemption, for the notice on the page.
+	 *
+	 * @var array{kind:string,message:string}|null
+	 */
+	protected static $url_result = null;
+
+	/**
+	 * Pull a gift card code out of the URL and add it to the wallet.
+	 *
+	 * Runs at template_redirect, after the WooCommerce session is loaded, so the
+	 * card is in the wallet before the cart is calculated or the checkout renders.
+	 */
+	public static function maybe_autoload_code() {
+		if ( empty( $_GET[ self::CODE_QUERY_VAR ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only, idempotent by design.
+			return;
+		}
+
+		self::load_code_from_request( sanitize_text_field( wp_unslash( $_GET[ self::CODE_QUERY_VAR ] ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+	}
+
+	/**
+	 * Validate a code from the URL and, when it is usable, put it on the cart.
+	 *
+	 * Split out from maybe_autoload_code() so the redemption itself can be exercised
+	 * without a live request.
+	 *
+	 * @param string $raw Raw code as it appeared in the URL.
+	 * @return true|\WP_Error True when applied, otherwise the reason it was refused.
+	 */
+	public static function load_code_from_request( $raw ) {
+		if ( ! function_exists( 'WC' ) ) {
+			return new \WP_Error( 'gcc_no_woocommerce', __( 'WooCommerce is not available.', 'giftcard-credit' ) );
+		}
+
+		if ( '' === $raw ) {
+			return new \WP_Error( 'gcc_empty_code', __( 'Please enter a gift card code.', 'giftcard-credit' ) );
+		}
+
+		$key = Card::normalize_code( $raw );
+
+		if ( '' === $key || isset( self::$loaded_codes[ $key ] ) ) {
+			return new \WP_Error( 'gcc_no_code', __( 'Please enter a gift card code.', 'giftcard-credit' ) );
+		}
+
+		self::$loaded_codes[ $key ] = true;
+
+		$applied = Wallet::apply_code( $raw );
+
+		if ( is_wp_error( $applied ) ) {
+			self::$url_result = array(
+				'kind'    => 'error',
+				'message' => $applied->get_error_message(),
+			);
+
+			return $applied;
+		}
+
+		self::$url_result = array(
+			'kind'    => 'success',
+			/* translators: %s: gift card code */
+			'message' => sprintf( __( 'Gift card %s applied to your order.', 'giftcard-credit' ), $raw ),
+		);
+
+		self::sync();
+
+		return true;
+	}
+
+	/**
+	 * Tell WP_Query that ?code= is a known public query var.
+	 *
+	 * Without this, redirect_canonical() treats the parameter as unrecognised and
+	 * strips it when it canonicalizes the cart/checkout URL, so the card never
+	 * reaches the wallet.
+	 *
+	 * @param array $query_args Query vars.
+	 * @return array
+	 */
+	public static function allow_code_query_arg( $query_args ) {
+		if ( is_array( $query_args ) ) {
+			$query_args['public']       = array_merge( (array) ( $query_args['public'] ?? array() ), array( self::CODE_QUERY_VAR ) );
+			$query_args['canonical'][] = self::CODE_QUERY_VAR;
+		}
+
+		return $query_args;
+	}
+
+	/**
+	 * Notice shown on the cart/checkout after a URL redemption attempt.
+	 */
+	public static function url_result_notice() {
+		if ( empty( self::$url_result ) ) {
+			return;
+		}
+
+		$kind = 'error' === self::$url_result['kind'] ? 'is-error' : 'is-success';
+
+		printf(
+			'<div class="gcc-url-result %1$s" role="status">%2$s</div>',
+			esc_attr( $kind ),
+			esc_html( self::$url_result['message'] )
+		);
 	}
 
 	/**
@@ -774,6 +901,8 @@ class Cart {
 	 * Show the redemption box at the top of checkout.
 	 */
 	public static function checkout_notice() {
+		self::url_result_notice();
+
 		$cards = Wallet::shopper_cards();
 		$credit = Credit::get_balance( get_current_user_id() );
 		$logged_in = is_user_logged_in();
