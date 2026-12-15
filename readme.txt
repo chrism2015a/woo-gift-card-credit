@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.7.1
+Stable tag: 1.8.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -76,6 +76,21 @@ Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it app
 
 == Changelog ==
 
+= 1.8.0 =
+Gift cards and store credit now travel through the cart as a single negative fee line instead of hidden fixed-price coupons, so the redemption covers goods *and* shipping/fees in one mechanism.
+
+### Changed
+- **Redemption is one negative cart fee, not a coupon.** Applying a card (or store credit) adds a single `Gift card / store credit` fee line whose amount is the whole redemption, capped at the cart total including shipping and other fees. The old hidden `gcc_` fixed-price coupons are gone; the fee carries `_gcc_fee` / `_gcc_amount` meta so the line is identifiable on later recalculations.
+- **The order records the redemption.** `capture_redemption()` reads the fee line(s) on the order and stores `_gcc_card_amount`, `_gcc_credit_amount`, the fee total and a `_gcc_redemption` breakdown, so refunds and the gateway check against recorded amounts rather than the post-fee grand total.
+- **Gateway ceiling uses the recorded fee.** `process_payment()` validates the charged amount against the larger of the recorded redemption fee and the grand total, so a fully-covered order (a $0 total) no longer trips a false "exceeds the order total" rejection.
+- **Settle drains the whole card and banks the remainder.** Settling an order consumes the card's full balance; anything the fee did not spend becomes store credit on the account.
+
+### Fixed
+- The redemption fee line is now marked with its `_gcc_fee` meta after the cart hands it back, so `is_gcc_fee()` finds it on the next sync and repeated recalculations stay stable (one fee line, stable amount).
+- `verify_all.php` simulation fixes: `LIKE ... ESCAPE` pattern extraction, the `1=1` tautology in `WHERE`, numeric column comparisons, and a `$row->$m[1]` precedence bug that silently dropped rows.
+
+### Tests
+- `verify_all.php` rewritten as a self-contained suite (inline WordPress/WooCommerce simulation + the real plugin): **64 passed, 0 failed**.
 = 1.7.1 =
 Fixes for the "gift card removes itself when it covers the whole order" report, plus two adjacent bugs found while verifying it.
 

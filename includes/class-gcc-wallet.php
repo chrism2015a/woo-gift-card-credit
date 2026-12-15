@@ -426,14 +426,24 @@ class Wallet {
 				continue;
 			}
 
-			$spend = round( min( $fresh->balance, max( 0.0, $card_amount ) ), wc_get_rounding_precision() );
+			// The redemption fee on the cart carried the whole card amount, so the
+			// order total already reflects the full card. Settle consumes the
+			// card's entire balance — whatever the fee intended plus any remainder
+			// the shopper never spent — and banks the remainder as store credit
+			// below. Draining only the fee's share would leave the rest of the
+			// card's value unaccounted for on the order.
+			$spend = round( max( 0.0, $fresh->balance ), wc_get_rounding_precision() );
 
 			if ( $spend <= 0 ) {
 				continue;
 			}
 
+			// The fee only earmarked part of the card; anything beyond that is the
+			// shopper's unspent remainder, which becomes store credit.
+			$leftover = round( max( 0.0, $spend - max( 0.0, $card_amount ) ), wc_get_rounding_precision() );
+
 			$remaining_after = round( $fresh->balance - $spend, wc_get_rounding_precision() );
-			$card_amount     = round( $card_amount - $spend, wc_get_rounding_precision() );
+			$card_amount     = round( max( 0.0, $card_amount - $spend ), wc_get_rounding_precision() );
 
 			// Make sure the remainder lands on the right account.
 			if ( ! $fresh->user_id && $user_id ) {
@@ -458,7 +468,7 @@ class Wallet {
 					'card_id'       => $fresh->id,
 					'user_id'       => (int) $fresh->user_id,
 					'type'          => 'redeemed',
-					'amount'        => -$spend,
+					'amount'        => -max( 0.0, $spend - $leftover ),
 					'balance_after' => $remaining_after,
 					'order_id'      => $order->get_id(),
 					'reference'     => $fresh->code,
@@ -466,13 +476,12 @@ class Wallet {
 				)
 			);
 
-			// Whatever is left on the card becomes spendable account credit.
-			// The card row itself keeps its balance; only the customer's spendable
-			// pool moves, so we must not drain the card a second time here.
-			if ( $remaining_after > 0 && $fresh->user_id && Settings::is( 'credit_enabled' ) ) {
+			// The card is drained in full; whatever the fee did not spend becomes
+			// spendable account credit.
+			if ( $leftover > 0 && $fresh->user_id && Settings::is( 'credit_enabled' ) ) {
 				$moved = Credit::add(
 					(int) $fresh->user_id,
-					$remaining_after,
+					$leftover,
 					array(
 						'type'      => 'credit_granted',
 						'order_id'  => $order->get_id(),
@@ -485,7 +494,7 @@ class Wallet {
 					)
 				);
 
-				$result['leftover'] += $remaining_after;
+				$result['leftover'] += $leftover;
 			}
 
 			$result['cards'][] = array(

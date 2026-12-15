@@ -217,22 +217,22 @@ class Gateway extends \WC_Payment_Gateway {
 			);
 		}
 
-		// The gift card and store credit were applied to the cart as hidden
-		// coupons, so they have already reduced the order total. The amount this
-		// gateway is responsible for is the discount those coupons carried, which
-		// can legitimately be larger than the remaining grand total (a card that
-		// covers the whole order leaves a $0 total, and a card plus credit on a
-		// larger cart leaves a smaller remainder). Comparing the charged amount
-		// against the post-discount grand total therefore produced false
-		// "exceeds the order total" rejections.
+		// The gift card and store credit were applied to the cart as a single
+		// negative fee line, so they have already reduced the order total. The
+		// amount this gateway is responsible for is the redemption fee's own
+		// amount, which can legitimately be larger than the remaining grand
+		// total (a card that covers the whole order leaves a $0 total, and a
+		// card plus credit on a larger cart leaves a smaller remainder).
+		// Comparing the charged amount against the post-fee grand total
+		// therefore produced false "exceeds the order total" rejections.
 		//
-		// The ceiling is the larger of the order's discount total and the grand
-		// total: a normal discounted order has discount >= charged, and a hand-
-		// built order with no coupon lines (discount 0, e.g. admin-created or a
-		// direct meta-set) still validates against its grand total.
-		$discount_total = round( (float) $order->get_discount_total(), wc_get_rounding_precision() );
-		$charged        = round( $card_amount + $credit_amount, wc_get_rounding_precision() );
-		$ceiling        = max( $discount_total, $grand_total );
+		// The ceiling is the larger of the recorded redemption fee and the
+		// grand total: a normal redeemed order has fee >= charged, and a hand-
+		// built order with no fee line (fee 0, e.g. admin-created or a direct
+		// meta-set) still validates against its grand total.
+		$fee_total = round( (float) $order->get_meta( \GCC\Cart::FEE_ORDER_META ), wc_get_rounding_precision() );
+		$charged   = round( $card_amount + $credit_amount, wc_get_rounding_precision() );
+		$ceiling   = max( $fee_total, $grand_total );
 
 		if ( $charged > $ceiling + 0.01 ) {
 			return array(

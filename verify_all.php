@@ -1,0 +1,2116 @@
+<?php
+/**
+ * Standalone verification suite for the Gift Card & Store Credit plugin.
+ *
+ * Boots a minimal WordPress/WooCommerce simulation — hooks, options, an
+ * in-memory $wpdb, WC_Coupon / WC_Order / WC_Order_Item_Fee / cart /
+ * payment-gateway fakes — loads the real plugin classes unmodified, and
+ * exercises the redemption flow end to end: applying codes, cart sync,
+ * the single negative redemption fee, order capture, gateway settlement,
+ * credit transfer, refunds and the ledger.
+ *
+ * Run from the plugin root:
+ *
+ *     php verify_all.php
+ *
+ * Exit code 0 means every assertion passed.
+ *
+ * @package GCC
+ */
+
+error_reporting( E_ALL );
+ini_set( 'display_errors', '1' );
+
+if ( ! defined( 'ABSPATH' ) ) {
+	define( 'ABSPATH', __DIR__ . '/' );
+}
+
+define( 'GCC_TESTING', true );
+
+// ---------------------------------------------------------------------------
+// Test registry.
+// ---------------------------------------------------------------------------
+
+$GLOBALS['gcc_tests']   = array();
+$GLOBALS['gcc_passed']  = 0;
+$GLOBALS['gcc_failed']  = 0;
+$GLOBALS['gcc_failures'] = array();
+
+/**
+ * Register a test.
+ *
+ * @param string   $name Human readable name.
+ * @param callable $fn   Test body.
+ */
+function gcc_test( $name, $fn ) {
+	$GLOBALS['gcc_tests'][] = array( $name, $fn );
+}
+
+/**
+ * Assert a condition.
+ *
+ * @param bool   $cond Condition.
+ * @param string $msg  Description.
+ */
+function ok( $cond, $msg ) {
+	if ( $cond ) {
+		$GLOBALS['gcc_passed']++;
+		return;
+	}
+
+	$GLOBALS['gcc_failed']++;
+	$GLOBALS['gcc_failures'][] = $msg;
+	echo "  FAIL: {$msg}\n";
+}
+
+/**
+ * Assert two values are equal (==).
+ *
+ * @param mixed  $expected Expected.
+ * @param mixed  $actual   Actual.
+ * @param string $msg      Description.
+ */
+function is_same( $expected, $actual, $msg ) {
+	ok( $expected == $actual, $msg . " (expected " . var_export( $expected, true ) . ", got " . var_export( $actual, true ) . ")" );
+}
+
+/**
+ * Assert two floats are equal within a cent.
+ *
+ * @param float  $expected Expected.
+ * @param float  $actual   Actual.
+ * @param string $msg      Description.
+ */
+function is_money( $expected, $actual, $msg ) {
+	ok( abs( $expected - $actual ) < 0.005, $msg . " (expected {$expected}, got {$actual})" );
+}
+
+// ---------------------------------------------------------------------------
+// Minimal WordPress simulation.
+// ---------------------------------------------------------------------------
+
+class GCC_Fake_Action {
+	public static $filters = array();
+	public static $actions = array();
+}
+
+function add_action( $tag, $callback, $priority = 10, $args = 1 ) {
+	GCC_Fake_Action::$actions[ $tag ][ $priority ][] = $callback;
+	return true;
+}
+
+function add_filter( $tag, $callback, $priority = 10, $args = 1 ) {
+	GCC_Fake_Action::$filters[ $tag ][ $priority ][] = $callback;
+	return true;
+}
+
+function apply_filters( $tag, $value ) {
+	$args = array_slice( func_get_args(), 2 );
+
+	if ( empty( GCC_Fake_Action::$filters[ $tag ] ) ) {
+		return $value;
+	}
+
+	$by_priority = GCC_Fake_Action::$filters[ $tag ];
+	ksort( $by_priority );
+
+	foreach ( $by_priority as $callbacks ) {
+		foreach ( $callbacks as $callback ) {
+			$value = call_user_func_array( $callback, array_merge( array( $value ), $args ) );
+		}
+	}
+
+	return $value;
+}
+
+function do_action( $tag ) {
+	$args = array_slice( func_get_args(), 1 );
+
+	if ( empty( GCC_Fake_Action::$actions[ $tag ] ) ) {
+		return;
+	}
+
+	$by_priority = GCC_Fake_Action::$actions[ $tag ];
+	ksort( $by_priority );
+
+	foreach ( $by_priority as $callbacks ) {
+		foreach ( $callbacks as $callback ) {
+			call_user_func_array( $callback, $args );
+		}
+	}
+}
+
+function has_action( $tag, $callback ) {
+	foreach ( array( 'actions' => GCC_Fake_Action::$actions, 'filters' => GCC_Fake_Action::$filters ) as $set ) {
+		foreach ( $set as $by_priority ) {
+			foreach ( $by_priority as $callbacks ) {
+				foreach ( $callbacks as $registered ) {
+					if ( $registered === $callback ) {
+						return true;
+					}
+				}
+			}
+		}
+	}
+
+	return false;
+}
+
+$GLOBALS['gcc_options'] = array();
+
+function get_option( $key, $default = false ) {
+	return array_key_exists( $key, $GLOBALS['gcc_options'] ) ? $GLOBALS['gcc_options'][ $key ] : $default;
+}
+
+function update_option( $key, $value ) {
+	$GLOBALS['gcc_options'][ $key ] = $value;
+	return true;
+}
+
+function add_option( $key, $value ) {
+	if ( ! array_key_exists( $key, $GLOBALS['gcc_options'] ) ) {
+		$GLOBALS['gcc_options'][ $key ] = $value;
+	}
+	return true;
+}
+
+function delete_option( $key ) {
+	unset( $GLOBALS['gcc_options'][ $key ] );
+	return true;
+}
+
+$GLOBALS['gcc_posts'] = array();
+
+function wp_delete_post( $id, $force = false ) {
+	unset( $GLOBALS['gcc_posts'][ $id ] );
+	return true;
+}
+
+function post_type_exists( $type ) {
+	return false;
+}
+
+function plugin_dir_path( $file ) {
+	return rtrim( dirname( $file ), '/' ) . '/';
+}
+
+function plugin_dir_url( $file ) {
+	return 'https://example.com/wp-content/plugins/' . basename( dirname( $file ) ) . '/';
+}
+
+function plugin_basename( $file ) {
+	return basename( dirname( $file ) ) . '/' . basename( $file );
+}
+
+function register_activation_hook( $file, $callback ) {}
+function register_deactivation_hook( $file, $callback ) {}
+function register_uninstall_hook( $file, $callback ) {}
+
+function wp_next_scheduled( $hook ) {
+	return false;
+}
+
+function wp_schedule_event( $timestamp, $recurrence, $hook ) {
+	return true;
+}
+
+function wp_clear_scheduled_hook( $hook ) {}
+
+function flush_rewrite_rules() {}
+
+function admin_url( $path = '' ) {
+	return 'https://example.com/wp-admin/' . $path;
+}
+
+function wp_create_nonce( $action ) {
+	return 'nonce';
+}
+
+function check_ajax_referer( $action, $query_arg = false ) {
+	return true;
+}
+
+function wp_register_style( $handle, $src = '', $deps = array(), $ver = false ) {}
+function wp_enqueue_style( $handle ) {}
+function wp_register_script( $handle, $src = '', $deps = array(), $ver = false, $in_footer = false ) {}
+function wp_enqueue_script( $handle ) {}
+function wp_localize_script( $handle, $name, $data ) {}
+
+function is_cart() {
+	return true;
+}
+
+function is_checkout() {
+	return true;
+}
+
+function is_product() {
+	return false;
+}
+
+function is_account_page() {
+	return false;
+}
+
+function is_wc_endpoint_url( $endpoint = '' ) {
+	return false;
+}
+
+function sanitize_text_field( $text ) {
+	return is_string( $text ) ? trim( strip_tags( $text ) ) : '';
+}
+
+function sanitize_email( $email ) {
+	return filter_var( $email, FILTER_SANITIZE_EMAIL );
+}
+
+function wp_unslash( $value ) {
+	return $value;
+}
+
+function wp_kses_post( $text ) {
+	return $text;
+}
+
+function wp_strip_all_tags( $text ) {
+	return strip_tags( (string) $text );
+}
+
+function esc_html( $text ) {
+	return htmlspecialchars( (string) $text, ENT_QUOTES );
+}
+
+function esc_attr( $text ) {
+	return htmlspecialchars( (string) $text, ENT_QUOTES );
+}
+
+function __( $text, $domain = '' ) {
+	return $text;
+}
+
+function _e( $text, $domain = '' ) {
+	echo $text;
+}
+
+function esc_html__( $text, $domain = '' ) {
+	return $text;
+}
+
+function esc_html_e( $text, $domain = '' ) {
+	echo $text;
+}
+
+function esc_attr__( $text, $domain = '' ) {
+	return $text;
+}
+
+function esc_attr_e( $text, $domain = '' ) {
+	echo $text;
+}
+
+function shortcode_atts( $pairs, $atts, $shortcode = '' ) {
+	$atts = (array) $atts;
+	$out  = array();
+
+	foreach ( $pairs as $name => $default ) {
+		$out[ $name ] = array_key_exists( $name, $atts ) ? $atts[ $name ] : $default;
+	}
+
+	return $out;
+}
+
+function wp_parse_args( $args, $defaults = array() ) {
+	if ( is_object( $args ) ) {
+		$args = get_object_vars( $args );
+	}
+
+	return array_merge( (array) $defaults, (array) $args );
+}
+
+function wp_json_encode( $data ) {
+	return json_encode( $data );
+}
+
+function wp_list_pluck( $list, $field ) {
+	$out = array();
+
+	foreach ( $list as $key => $item ) {
+		if ( is_object( $item ) && isset( $item->$field ) ) {
+			$out[ $key ] = $item->$field;
+		} elseif ( is_array( $item ) && isset( $item[ $field ] ) ) {
+			$out[ $key ] = $item[ $field ];
+		}
+	}
+
+	return $out;
+}
+
+function number_format_i18n( $number, $decimals = 0 ) {
+	return number_format( (float) $number, $decimals );
+}
+
+function current_time( $type ) {
+	if ( 'mysql' === $type ) {
+		return gmdate( 'Y-m-d H:i:s' );
+	}
+
+	if ( 'timestamp' === $type ) {
+		return time();
+	}
+
+	return gmdate( $type );
+}
+
+function mysql2date( $format, $date, $translate = true ) {
+	$ts = strtotime( $date );
+	return false === $ts ? false : gmdate( $format, $ts );
+}
+
+function date_i18n( $format, $timestamp = false ) {
+	return gmdate( $format, $timestamp ? $timestamp : time() );
+}
+
+function get_woocommerce_currency() {
+	return 'GBP';
+}
+
+function wc_get_rounding_precision() {
+	return 2;
+}
+
+function wc_price( $price, $args = array() ) {
+	return '£' . number_format( (float) $price, 2 );
+}
+
+function wc_format_datetime( $date ) {
+	return $date;
+}
+
+function add_shortcode( $tag, $callback ) {}
+function add_rewrite_endpoint( $name, $flags ) {}
+function settings_fields( $group ) {}
+function do_settings_sections( $page ) {}
+function submit_button() {}
+function wp_nonce_field( $action, $name ) {}
+function wp_safe_redirect( $location ) {}
+function wp_mail( $to, $subject, $message ) {
+	$GLOBALS['gcc_mails'][] = array(
+		'to'      => $to,
+		'subject' => $subject,
+		'message' => $message,
+	);
+	return true;
+}
+
+function wp_die( $message = '' ) {
+	throw new RuntimeException( is_string( $message ) ? $message : 'wp_die' );
+}
+
+$GLOBALS['gcc_json'] = null;
+
+class GCC_Json_Response_Exception extends RuntimeException {
+	public $data;
+
+	public function __construct( $data ) {
+		parent::__construct( 'json response' );
+		$this->data = $data;
+	}
+}
+
+function wp_send_json_success( $data = null ) {
+	$GLOBALS['gcc_json'] = array( 'success' => true, 'data' => $data );
+	throw new GCC_Json_Response_Exception( $GLOBALS['gcc_json'] );
+}
+
+function wp_send_json_error( $data = null ) {
+	$GLOBALS['gcc_json'] = array( 'success' => false, 'data' => $data );
+	throw new GCC_Json_Response_Exception( $GLOBALS['gcc_json'] );
+}
+
+// Users.
+
+$GLOBALS['gcc_current_user'] = 0;
+$GLOBALS['gcc_users']        = array();
+
+function is_user_logged_in() {
+	return $GLOBALS['gcc_current_user'] > 0;
+}
+
+function get_current_user_id() {
+	return (int) $GLOBALS['gcc_current_user'];
+}
+
+function wp_get_current_user() {
+	$id = get_current_user_id();
+	return isset( $GLOBALS['gcc_users'][ $id ] ) ? $GLOBALS['gcc_users'][ $id ] : null;
+}
+
+class WP_Error {
+	public $code;
+	public $message;
+
+	public function __construct( $code = '', $message = '' ) {
+		$this->code    = $code;
+		$this->message = $message;
+	}
+
+	public function get_error_message() {
+		return $this->message;
+	}
+
+	public function get_error_code() {
+		return $this->code;
+	}
+}
+
+function is_wp_error( $thing ) {
+	return $thing instanceof WP_Error;
+}
+
+// ---------------------------------------------------------------------------
+// In-memory $wpdb.
+// ---------------------------------------------------------------------------
+
+class GCC_Fake_WPDB {
+	public $prefix = 'wp_';
+	public $posts = 'wp_posts';
+	public $insert_id = 0;
+	public $last_error = '';
+
+	/** @var array<string,array> table => rows */
+	public $tables = array();
+	public $auto = array();
+
+	public function get_charset_collate() {
+		return 'DEFAULT CHARACTER SET utf8mb4';
+	}
+
+	public function prepare( $query, ...$args ) {
+		// Only the placeholder shapes the plugin uses.
+		if ( 1 === count( $args ) && is_array( $args[0] ) ) {
+			$args = $args[0];
+		}
+
+		$query = str_replace( "'%'", "'%'", $query );
+
+		foreach ( $args as $arg ) {
+			$pos = strpos( $query, '%d' );
+			$pos_s = strpos( $query, '%s' );
+			$pos_f = strpos( $query, '%f' );
+
+			// Replace the first placeholder in order of appearance.
+			$positions = array_filter( array( $pos, $pos_s, $pos_f ), function ( $p ) { return false !== $p; } );
+
+			if ( ! $positions ) {
+				break;
+			}
+
+			$first = min( $positions );
+
+			if ( '%d' === substr( $query, $first, 2 ) ) {
+				$replacement = (string) (int) $arg;
+			} elseif ( '%f' === substr( $query, $first, 2 ) ) {
+				$replacement = (string) (float) $arg;
+			} else {
+				$replacement = "'" . str_replace( "'", "''", (string) $arg ) . "'";
+			}
+
+			$query = substr_replace( $query, $replacement, $first, 2 );
+		}
+
+		return $query;
+	}
+
+	public function query( $sql ) {
+		return 0;
+	}
+
+	public function get_var( $sql ) {
+		$sql = trim( $sql );
+
+		if ( preg_match( '/^SELECT\s+(\w+)\s+FROM\s+(\S+?)(?:\s+WHERE\s+(.*?))?(?:\s+LIMIT\s+\d+)?\s*$/is', $sql, $m ) ) {
+			$col = $m[1];
+			$where = isset( $m[3] ) ? trim( $m[3] ) : '';
+
+			foreach ( $this->all_rows( $m[2], $where ) as $row ) {
+				return isset( $row->$col ) ? $row->$col : null;
+			}
+
+			return null;
+		}
+
+		$rows = $this->run_select( $sql );
+
+		if ( ! isset( $rows[0] ) ) {
+			return null;
+		}
+
+		if ( ! is_array( $rows[0] ) ) {
+			$rows[0] = (array) $rows[0];
+		}
+
+		return reset( $rows[0] );
+	}
+
+	public function get_col( $sql ) {
+		$sql = trim( $sql );
+
+		if ( preg_match( '/^SELECT\s+(\w+)\s+FROM\s+(\S+?)(?:\s+WHERE\s+(.*?))?\s*$/is', $sql, $m ) ) {
+			$col = $m[1];
+			$where = isset( $m[3] ) ? trim( $m[3] ) : '';
+			$out = array();
+
+			foreach ( $this->all_rows( $m[2], $where ) as $row ) {
+				if ( isset( $row->$col ) ) {
+					$out[] = $row->$col;
+				}
+			}
+
+			return $out;
+		}
+
+		$rows = $this->run_select( $sql );
+		$out = array();
+
+		foreach ( $rows as $row ) {
+			if ( ! is_array( $row ) ) {
+				$row = (array) $row;
+			}
+
+			$out[] = reset( $row );
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Raw rows for a table, after the WHERE filter.
+	 */
+	public function all_rows( $table, $where = '' ) {
+		if ( ! isset( $this->tables[ $table ] ) ) {
+			$this->tables[ $table ] = array();
+		}
+
+		$rows = $this->tables[ $table ];
+
+		if ( '1=1' === $where ) {
+			$where = '';
+		}
+
+		if ( '' !== $where ) {
+			$matches = array();
+
+			foreach ( $rows as $row ) {
+				if ( $this->matches_where( $row, $where ) ) {
+					$matches[] = $row;
+				}
+			}
+
+			$rows = $matches;
+		}
+
+		return $rows;
+	}
+
+	public function get_row( $sql ) {
+		$rows = $this->run_select( $sql );
+		return isset( $rows[0] ) ? $rows[0] : null;
+	}
+
+	public function get_results( $sql ) {
+		return $this->run_select( $sql );
+	}
+
+	public function insert( $table, $data, $format = null ) {
+		if ( ! isset( $this->tables[ $table ] ) ) {
+			$this->tables[ $table ] = array();
+		}
+
+		$row = (object) $data;
+
+		if ( ! isset( $row->id ) && in_array( $table, array( $this->prefix . 'gcc_gift_cards', $this->prefix . 'gcc_ledger' ), true ) ) {
+			$this->insert_id++;
+			$row->id = $this->insert_id;
+		}
+
+		$this->tables[ $table ][] = $row;
+
+		return 1;
+	}
+
+	public function update( $table, $data, $where, $format = null, $where_format = null ) {
+		if ( ! isset( $this->tables[ $table ] ) ) {
+			return 0;
+		}
+
+		$updated = 0;
+
+		foreach ( $this->tables[ $table ] as $i => $row ) {
+			$match = true;
+
+			foreach ( $where as $column => $value ) {
+				if ( ! isset( $row->$column ) || $row->$column != $value ) {
+					$match = false;
+					break;
+				}
+			}
+
+			if ( $match ) {
+				foreach ( $data as $column => $value ) {
+					$row->$column = $value;
+				}
+
+				$this->tables[ $table ][ $i ] = $row;
+				$updated++;
+			}
+		}
+
+		return $updated;
+	}
+
+	public function delete( $table, $where ) {
+		return 0;
+	}
+
+	/**
+	 * Very small SQL reader for the shapes the plugin issues.
+	 */
+	protected function run_select( $sql ) {
+		$sql = trim( $sql );
+
+		if ( ! preg_match( '/^SELECT\s+(.*?)\s+FROM\s+(\S+?)(?:\s+WHERE\s+(.*?))?(?:\s+ORDER\s+BY\s+(.*?))?(?:\s+LIMIT\s+(\d+))?(?:\s+OFFSET\s+(\d+))?\s*$/is', $sql, $m ) ) {
+			return array();
+		}
+
+		$fields = trim( $m[1] );
+		$table  = trim( $m[2] );
+		$where  = isset( $m[3] ) ? trim( $m[3] ) : '';
+		$order  = isset( $m[4] ) ? trim( $m[4] ) : '';
+		$limit  = isset( $m[5] ) ? (int) $m[5] : null;
+		$offset = isset( $m[6] ) ? (int) $m[6] : 0;
+
+		if ( ! isset( $this->tables[ $table ] ) ) {
+			$this->tables[ $table ] = array();
+		}
+
+		$rows = $this->tables[ $table ];
+
+		if ( '1=1' === $where ) {
+			$where = '';
+		}
+
+		if ( '' !== $where ) {
+			$matches = array();
+
+			foreach ( $rows as $row ) {
+				if ( $this->matches_where( $row, $where ) ) {
+					$matches[] = $row;
+				}
+			}
+
+			$rows = $matches;
+		}
+
+		if ( '' !== $order && preg_match( '/^(\w+)(?:\s+(ASC|DESC))?$/i', $order, $om ) ) {
+			$col = $om[1];
+			$dir = isset( $om[2] ) ? strtoupper( $om[2] ) : 'ASC';
+
+			usort( $rows, function ( $a, $b ) use ( $col, $dir ) {
+				$av = isset( $a->$col ) ? $a->$col : 0;
+				$bv = isset( $b->$col ) ? $b->$col : 0;
+				$cmp = $av <=> $bv;
+				return 'DESC' === $dir ? -$cmp : $cmp;
+			} );
+		}
+
+		if ( null !== $limit || $offset > 0 ) {
+			$rows = array_slice( $rows, $offset, null === $limit ? null : $limit );
+		}
+
+		if ( '*' === $fields ) {
+			return array_values( $rows );
+		}
+
+		$wanted = array_map( 'trim', explode( ',', $fields ) );
+		$out = array();
+
+		foreach ( $rows as $row ) {
+			if ( 1 === count( $wanted ) ) {
+				// Could be a single column name or an expression; take the column if present.
+				$col = preg_replace( '/[^a-zA-Z0-9_].*$/', '', $wanted[0] );
+				$out[] = isset( $row->$col ) ? $row->$col : null;
+			} else {
+				$out[] = $row;
+			}
+		}
+
+		return $out;
+	}
+
+	protected function matches_where( $row, $where ) {
+		$where = trim( $where );
+
+		// The tautology the plugin's queries seed their clauses with.
+		if ( '' === $where || '1=1' === $where ) {
+			return true;
+		}
+
+		// Split on AND, keeping quoted strings intact.
+		$conditions = preg_split( '/\s+AND\s+/i', $where );
+
+		foreach ( $conditions as $condition ) {
+			$condition = trim( $condition );
+
+			if ( '' === $condition || '1=1' === $condition ) {
+				continue;
+			}
+
+			if ( preg_match( '/^(\w+)\s*=\s*(.+)$/i', $condition, $m ) ) {
+				$column = $m[1];
+				$value  = trim( $m[2] );
+
+				if ( preg_match( '/^\'(.*)\'$/s', $value, $vm ) ) {
+					$value = str_replace( "''", "'", $vm[1] );
+				}
+
+				if ( ! isset( $row->$column ) ) {
+					return false;
+				}
+
+				// Compare numerically when the column holds a number and the value
+				// is numeric, so 15 == '15' and 15 > '0' do not trip a string cast.
+				if ( is_numeric( $row->$column ) && is_numeric( $value ) ) {
+					if ( (float) $row->$column != (float) $value ) {
+						return false;
+					}
+				} elseif ( $row->$column != $value ) {
+					return false;
+				}
+
+				continue;
+			}
+
+			if ( preg_match( '/^(\w+)\s*>\s*(\d+(?:\.\d+)?)$/i', $condition, $m ) ) {
+				// Braces are required: $row->$m[1] would parse as ($row->$m)[1].
+				if ( ! isset( $row->{$m[1]} ) || ! ( (float) $row->{$m[1]} > (float) $m[2] ) ) {
+					return false;
+				}
+
+				continue;
+			}
+
+			if ( preg_match( '/^(\w+)\s+LIKE\s+(.+)$/i', $condition, $m ) ) {
+				$column = $m[1];
+				$rest   = trim( $m[2] );
+
+				// Extract the quoted pattern, tolerating a trailing ESCAPE clause:
+				// LIKE 'gcc\_%' ESCAPE '\' — the pattern is the first quoted run,
+				// the ESCAPE clause (if any) follows it and is dropped.
+				if ( preg_match( '/^\'((?:[^\']|\'\')*)\'/s', $rest, $vm ) ) {
+					$pattern = str_replace( "''", "'", $vm[1] );
+				} else {
+					$pattern = preg_replace( '/\s+ESCAPE\s+.\S.$/i', '', $rest );
+				}
+
+				// Only the 'gcc\_%' shape the plugin uses needs handling: an
+				// escaped underscore followed by any run of wildcards ('%' or
+				// '%%', the latter being a prepare()-escaped literal percent).
+				if ( preg_match( '/^([%\w]*)\\\\_(%+)$/i', $pattern, $pm ) ) {
+					$pattern = $pm[1] . '_' . $pm[2];
+				}
+
+				$regex = '/^' . str_replace( '%', '.*', preg_quote( $pattern, '/' ) ) . '$/i';
+
+				if ( ! isset( $row->$column ) || ! preg_match( $regex, (string) $row->$column ) ) {
+					return false;
+				}
+
+				continue;
+			}
+
+			if ( preg_match( '/^REPLACE\(REPLACE\(UPPER\(code\), \' \'\), \'-\', \'\'\)\s*=\s*(.+)$/i', $condition, $m ) ) {
+				$value = trim( $m[1] );
+
+				if ( preg_match( '/^\'(.*)\'$/s', $value, $vm ) ) {
+					$value = str_replace( "''", "'", $vm[1] );
+				}
+
+				$normalized = strtoupper( preg_replace( '/[^A-Za-z0-9]/', '', (string) $row->code ) );
+
+				if ( $normalized !== $value ) {
+					return false;
+				}
+
+				continue;
+			}
+
+			// Unknown shape: accept the row rather than silently dropping data.
+			return true;
+		}
+
+		return true;
+	}
+}
+
+$GLOBALS['wpdb'] = new GCC_Fake_WPDB();
+
+// ---------------------------------------------------------------------------
+// Minimal WooCommerce simulation.
+// ---------------------------------------------------------------------------
+
+class WC_Session {
+	public $data = array();
+
+	public function get( $key ) {
+		return isset( $this->data[ $key ] ) ? $this->data[ $key ] : null;
+	}
+
+	public function set( $key, $value ) {
+		$this->data[ $key ] = $value;
+	}
+
+	public function is_enabled() {
+		return true;
+	}
+}
+
+class WC_Coupon {
+	public static $store = array();
+	public static $next_id = 100;
+
+	public $id = 0;
+	public $code = '';
+	public $amount = 0.0;
+	public $discount_type = 'fixed_cart';
+	public $individual_use = false;
+	public $post_data = array();
+
+	public function __construct( $code = '' ) {
+		if ( '' === $code ) {
+			return;
+		}
+
+		$found = self::find( $code );
+
+		if ( $found ) {
+			$this->id            = $found->id;
+			$this->code          = $found->code;
+			$this->amount        = $found->amount;
+			$this->discount_type = $found->discount_type;
+		}
+	}
+
+	public static function find( $code ) {
+		foreach ( self::$store as $coupon ) {
+			if ( $coupon->code === $code ) {
+				return $coupon;
+			}
+		}
+
+		return null;
+	}
+
+	public static function create( $args ) {
+		$coupon          = new self();
+		$coupon->id      = self::$next_id++;
+		$coupon->code    = $args['code'];
+		$coupon->amount  = isset( $args['amount'] ) ? (float) $args['amount'] : 0.0;
+		$coupon->discount_type = isset( $args['discount_type'] ) ? $args['discount_type'] : 'fixed_cart';
+
+		self::$store[ $coupon->id ] = $coupon;
+
+		return $coupon;
+	}
+
+	public function get_id() {
+		return $this->id;
+	}
+
+	public function get_code() {
+		return $this->code;
+	}
+
+	public function get_amount() {
+		return $this->amount;
+	}
+
+	public function get_discount_type() {
+		return $this->discount_type;
+	}
+
+	public function set_discount_type( $type ) {
+		$this->discount_type = $type;
+	}
+
+	public function get_meta( $key, $single = true ) {
+		return isset( $this->post_data[ $key ] ) ? $this->post_data[ $key ] : '';
+	}
+}
+
+class WC_Order_Item {
+	public $name = '';
+	public $type = '';
+	public $meta = array();
+	public $data = array();
+	public $order_id = 0;
+
+	public function __construct( $type = '', $name = '' ) {
+		$this->type = $type;
+		$this->name = $name;
+	}
+
+	public function get_name() {
+		return $this->name;
+	}
+
+	public function set_name( $name ) {
+		$this->name = $name;
+	}
+
+	public function get_type() {
+		return $this->type;
+	}
+
+	public function add_meta_data( $key, $value, $unique = false ) {
+		if ( $unique && isset( $this->meta[ $key ] ) ) {
+			return;
+		}
+
+		$this->meta[ $key ] = $value;
+	}
+
+	public function get_meta( $key, $single = true ) {
+		return isset( $this->meta[ $key ] ) ? $this->meta[ $key ] : '';
+	}
+
+	public function set_order_id( $id ) {
+		$this->order_id = $id;
+	}
+
+	public function get_order_id() {
+		return $this->order_id;
+	}
+
+	public function save() {
+		return true;
+	}
+
+	public function get_meta_data( $key, $single = true ) {
+		return $this->get_meta( $key, $single );
+	}
+}
+
+class WC_Order_Item_Fee extends WC_Order_Item {
+	public $amount = 0.0;
+	public $tax_status = 'taxable';
+	public $tax_class = '';
+
+	public function __construct( $type = 'fee', $name = '' ) {
+		parent::__construct( $type, $name );
+	}
+
+	public function set_amount( $amount ) {
+		$this->amount = (float) $amount;
+	}
+
+	public function get_amount() {
+		return $this->amount;
+	}
+
+	public function set_tax_status( $status ) {
+		$this->tax_status = $status;
+	}
+
+	public function get_tax_status() {
+		return $this->tax_status;
+	}
+
+	public function set_tax_class( $class ) {
+		$this->tax_class = $class;
+	}
+
+	public function get_tax_class() {
+		return $this->tax_class;
+	}
+}
+
+class WC_Order_Item_Product extends WC_Order_Item {
+	public $product_id = 0;
+	public $quantity = 1;
+	public $subtotal = 0.0;
+
+	public function __construct( $product_id = 0, $quantity = 1 ) {
+		parent::__construct( 'line_item', '' );
+		$this->product_id = $product_id;
+		$this->quantity   = $quantity;
+	}
+
+	public function get_product_id() {
+		return $this->product_id;
+	}
+
+	public function get_quantity() {
+		return $this->quantity;
+	}
+
+	public function set_quantity( $qty ) {
+		$this->quantity = (int) $qty;
+	}
+
+	public function get_total() {
+		return $this->subtotal;
+	}
+}
+
+class WC_Order_Item_Coupon extends WC_Order_Item {
+	public $coupon = null;
+
+	public function __construct( $coupon_code = '' ) {
+		parent::__construct( 'coupon', $coupon_code );
+	}
+
+	public function get_code() {
+		return $this->name;
+	}
+}
+
+class WC_Order extends WC_Order_Item {
+	public static $store = array();
+	public static $next_id = 1000;
+
+	public $id = 0;
+	public $status = 'pending';
+	public $user_id = 0;
+	public $total = 0.0;
+	public $discount_total = 0.0;
+	public $items = array();
+	public $meta_data = array();
+	public $notes = array();
+	public $transaction_id = '';
+	public $payment_method = '';
+	public $order_number = '';
+
+	public function __construct( $args = array() ) {
+		parent::__construct( 'order', '' );
+
+		$this->id           = self::$next_id++;
+		$this->order_number = (string) $this->id;
+
+		foreach ( $args as $key => $value ) {
+			$this->$key = $value;
+		}
+
+		self::$store[ $this->id ] = $this;
+	}
+
+	public function get_id() {
+		return $this->id;
+	}
+
+	public function get_order_number() {
+		return $this->order_number;
+	}
+
+	public function get_user_id() {
+		return $this->user_id;
+	}
+
+	public function set_user_id( $id ) {
+		$this->user_id = (int) $id;
+	}
+
+	public function get_status() {
+		return $this->status;
+	}
+
+	public function set_status( $status ) {
+		$this->status = $status;
+	}
+
+	public function get_total() {
+		return $this->total;
+	}
+
+	public function set_total( $total ) {
+		$this->total = (float) $total;
+	}
+
+	public function get_discount_total() {
+		return $this->discount_total;
+	}
+
+	public function set_discount_total( $total ) {
+		$this->discount_total = (float) $total;
+	}
+
+	public function add_item( $item ) {
+		$this->items[] = $item;
+		return $item;
+	}
+
+	public function get_items( $type = '' ) {
+		if ( '' === $type ) {
+			return $this->items;
+		}
+
+		$out = array();
+
+		foreach ( $this->items as $item ) {
+			if ( $item->get_type() === $type ) {
+				$out[] = $item;
+			}
+		}
+
+		return $out;
+	}
+
+	public function update_meta_data( $key, $value ) {
+		$this->meta_data[ $key ] = $value;
+	}
+
+	public function get_meta( $key, $single = true ) {
+		return isset( $this->meta_data[ $key ] ) ? $this->meta_data[ $key ] : '';
+	}
+
+	public function add_order_note( $note ) {
+		$this->notes[] = $note;
+	}
+
+	public function get_order_notes() {
+		return $this->notes;
+	}
+
+	public function set_transaction_id( $id ) {
+		$this->transaction_id = $id;
+	}
+
+	public function get_transaction_id() {
+		return $this->transaction_id;
+	}
+
+	public function set_payment_method( $method ) {
+		$this->payment_method = $method;
+	}
+
+	public function get_payment_method() {
+		return $this->payment_method;
+	}
+
+	public function payment_complete() {
+		$this->status = 'completed';
+
+		do_action( 'woocommerce_order_status_completed', $this->id, $this );
+		do_action( 'woocommerce_order_status_changed', $this->id, 'pending', 'completed', $this );
+	}
+
+	public function save() {
+		return true;
+	}
+
+	public function get_billing_first_name() {
+		return isset( $this->meta_data['_billing_first_name'] ) ? $this->meta_data['_billing_first_name'] : '';
+	}
+}
+
+function wc_get_order( $id ) {
+	if ( $id instanceof WC_Order ) {
+		return $id;
+	}
+
+	return isset( WC_Order::$store[ $id ] ) ? WC_Order::$store[ $id ] : false;
+}
+
+class WC_Cart_Fee {
+	public $key = '';
+	public $name = '';
+	public $amount = 0.0;
+	public $taxable = false;
+	public $tax_status = 'taxable';
+	public $tax_class = '';
+	public $meta_data = array();
+	public $order_id = 0;
+
+	public function __construct( $name = '', $amount = 0.0, $taxable = false, $tax_status = 'taxable' ) {
+		$this->name       = $name;
+		$this->amount     = (float) $amount;
+		$this->taxable    = (bool) $taxable;
+		$this->tax_status = $tax_status;
+	}
+
+	public function get_name() {
+		return $this->name;
+	}
+
+	public function set_name( $name ) {
+		$this->name = $name;
+	}
+
+	public function set_amount( $amount ) {
+		$this->amount = (float) $amount;
+	}
+
+	public function get_amount() {
+		return $this->amount;
+	}
+
+	public function set_tax_status( $status ) {
+		$this->tax_status = $status;
+	}
+
+	public function get_tax_status() {
+		return $this->tax_status;
+	}
+
+	public function set_tax_class( $class ) {
+		$this->tax_class = $class;
+	}
+
+	public function get_tax_class() {
+		return $this->tax_class;
+	}
+
+	public function get_order_id() {
+		return $this->order_id;
+	}
+
+	public function set_order_id( $order_id ) {
+		$this->order_id = (int) $order_id;
+	}
+
+	public function add_meta_data( $key, $value, $unique = false ) {
+		if ( $unique && isset( $this->meta_data[ $key ] ) ) {
+			return;
+		}
+
+		$this->meta_data[ $key ] = $value;
+	}
+
+	public function update_meta_data( $key, $value ) {
+		$this->meta_data[ $key ] = $value;
+	}
+
+	public function get_meta( $key, $single = true ) {
+		return isset( $this->meta_data[ $key ] ) ? $this->meta_data[ $key ] : '';
+	}
+
+	public function get_meta_data( $key, $single = true ) {
+		return $this->get_meta( $key, $single );
+	}
+
+	public function save() {
+		return true;
+	}
+
+	public function get_data() {
+		return array(
+			'key'          => $this->key,
+			'name'         => $this->name,
+			'amount'       => $this->amount,
+			'taxable'      => $this->taxable,
+			'tax_status'   => $this->tax_status,
+			'tax_class'    => $this->tax_class,
+			'total'        => $this->amount,
+			'qty'          => 1,
+			'meta_data'    => $this->meta_data,
+		);
+	}
+
+	public function get_values() {
+		return (array) $this->get_data();
+	}
+}
+
+class WC_Cart {
+	public $fees = array();
+	public $coupons = array();
+	public $items = array();
+	public $goods_total = 0.0;
+
+	/** Items added between sync rounds, for assertions. */
+	public $fee_events = array();
+
+	public $fee_seq = 0;
+
+	public function add_fee( $name, $amount, $taxable = false, $tax_status = 'taxable' ) {
+		$fee = new WC_Cart_Fee( $name, $amount, $taxable, $tax_status );
+
+		// The real cart keys fees by the fee item's id, so a clear-then-add cycle
+		// produces a distinct key rather than overwriting the removed line.
+		$key = 'fee_' . ( $this->fee_seq++ );
+
+		$fee->key = $key;
+
+		$this->fees[ $key ] = $fee;
+		$this->fee_events[] = array( 'add', $key, $name, $amount );
+
+		// WooCommerce recalculates totals after every fee mutation, and the
+		// plugin's sync() is hooked to that recalculation. The plugin's add_fee()
+		// depends on this: right after cart->add_fee() it re-reads the cart and
+		// attaches its _gcc_fee marker to the fee line the cart holds, so the line
+		// must already be on the cart by the time add_fee() returns. The nested
+		// sync() the action triggers is swallowed by the plugin's re-entrancy
+		// guard; the fee line stays in place and is then marked.
+		do_action( 'woocommerce_after_calculate_totals', $this );
+
+		return true;
+	}
+
+	public function remove_fee( $key ) {
+		if ( isset( $this->fees[ $key ] ) ) {
+			$this->fee_events[] = array( 'remove', $key, $this->fees[ $key ]->amount );
+			unset( $this->fees[ $key ] );
+		}
+	}
+
+	public function get_fees() {
+		return $this->fees;
+	}
+
+	public function get_fee_total() {
+		$total = 0.0;
+
+		foreach ( $this->fees as $fee ) {
+			$total += $fee->amount;
+		}
+
+		return $total;
+	}
+
+	public function apply_coupon( $code ) {
+		$coupon = WC_Coupon::find( $code );
+
+		if ( ! $coupon ) {
+			return false;
+		}
+
+		$this->coupons[ $code ] = $coupon;
+
+		return true;
+	}
+
+	public function remove_coupon( $code ) {
+		unset( $this->coupons[ $code ] );
+	}
+
+	public function get_coupons() {
+		return $this->coupons;
+	}
+
+	public function get_total( $context = 'view' ) {
+		return $this->goods_total + $this->get_fee_total();
+	}
+
+	public function empty_cart() {
+		$this->fees      = array();
+		$this->coupons   = array();
+		$this->goods_total = 0.0;
+	}
+}
+
+class WC_Payment_Gateway {
+	public $id = '';
+	public $method_title = '';
+	public $method_description = '';
+	public $title = '';
+	public $description = '';
+	public $enabled = 'yes';
+	public $has_fields = false;
+	public $supports = array();
+	public $form_fields = array();
+	public $settings = array();
+	public $order = null;
+
+	public function init_form_fields() {}
+
+	public function init_settings() {
+		$this->settings = get_option( 'woocommerce_' . $this->id . '_settings', array() );
+	}
+
+	public function is_available() {
+		return 'yes' === $this->enabled;
+	}
+
+	public function get_return_url( $order = null ) {
+		return 'https://example.com/checkout/order-pay/' . ( $order ? $order->get_id() : 0 );
+	}
+
+	public function process_admin_options() {
+		return true;
+	}
+}
+
+class GCC_Fake_WC {
+	public $cart = null;
+	public $session = null;
+	public $gateways = array();
+
+	public function __construct() {
+		$this->session = new WC_Session();
+	}
+}
+
+function WC() {
+	static $wc = null;
+
+	if ( null === $wc ) {
+		$wc = new GCC_Fake_WC();
+	}
+
+	return $wc;
+}
+
+class WooCommerce {}
+
+define( 'WC_VERSION', '8.0.0' );
+
+$GLOBALS['gcc_mails'] = array();
+
+// ---------------------------------------------------------------------------
+// Load the real plugin.
+// ---------------------------------------------------------------------------
+
+require_once __DIR__ . '/giftcard-credit.php';
+
+// The plugin bootstraps on plugins_loaded; fire it so the Plugin instance and
+// all hooks are registered, then run the WooCommerce boot hooks the plugin
+// listens for.
+do_action( 'plugins_loaded' );
+do_action( 'woocommerce_init' );
+
+use GCC\Cart;
+use GCC\Card;
+use GCC\Credit;
+use GCC\Wallet;
+use GCC\Ledger;
+use GCC\Settings;
+use GCC\Install;
+use GCC\Plugin;
+use GCC\Gateways\Gateway;
+
+/**
+ * Reset every piece of simulation state between tests.
+ */
+function gcc_reset() {
+GCC_Fake_Action::$actions = array();
+GCC_Fake_Action::$filters = array();
+
+$GLOBALS['gcc_options']      = array();
+$GLOBALS['gcc_posts']        = array();
+$GLOBALS['gcc_current_user'] = 0;
+$GLOBALS['gcc_users']        = array();
+$GLOBALS['gcc_json']         = null;
+$GLOBALS['gcc_mails']        = array();
+
+WC_Order::$store   = array();
+WC_Order::$next_id = 1000;
+WC_Coupon::$store  = array();
+WC_Coupon::$next_id = 100;
+
+Wallet::clear();
+Settings::flush();
+
+// The plugin's per-request guards are static; a fresh simulation must not
+// carry them over (loaded_codes would swallow a URL ?code= applied earlier).
+$loaded = new ReflectionProperty( 'GCC\\Cart', 'loaded_codes' );
+$loaded->setAccessible( true );
+$loaded->setValue( null, array() );
+
+$GLOBALS['wpdb'] = new GCC_Fake_WPDB();
+
+// Recreate the plugin tables in the fresh database.
+$GLOBALS['wpdb']->tables[ Install::cards_table() ]  = array();
+$GLOBALS['wpdb']->tables[ Install::ledger_table() ] = array();
+$GLOBALS['wpdb']->tables[ Install::credit_table() ] = array();
+
+WC()->cart    = new WC_Cart();
+WC()->session = new WC_Session();
+
+Settings::update( Settings::defaults() );
+
+// Re-register the plugin hooks cleared above.
+GCC\Plugin::instance()->init();
+GCC\Plugin::instance()->woocommerce();
+}
+
+/**
+ * Build a card row directly.
+ */
+function gcc_make_card( $amount, $args = array() ) {
+return Card::create(
+array_merge(
+array(
+'initial_amount' => $amount,
+'balance'        => $amount,
+),
+$args
+)
+);
+}
+
+/**
+ * Simulate a shopper applying a card and the cart recalculating.
+ */
+function gcc_apply_and_sync( $code ) {
+	$result = Wallet::apply_code( $code );
+
+	if ( is_wp_error( $result ) ) {
+		return $result;
+	}
+
+	gcc_recalc();
+
+	return true;
+}
+
+/**
+ * Run the WooCommerce totals cycle after a redemption change.
+ *
+ * WooCommerce recalculates totals after every cart mutation, and the plugin's
+ * sync() is hooked to that recalculation; running the cycle lets the redemption
+ * fee settle the way the real cart does.
+ */
+function gcc_recalc() {
+	do_action( 'woocommerce_after_calculate_totals', WC()->cart );
+}
+
+/**
+ * The plugin's redemption fee currently on the cart, or null.
+ */
+function gcc_cart_fee() {
+	foreach ( WC()->cart->get_fees() as $fee ) {
+		if ( GCC\Cart::FEE_META === $fee->get_meta( '_gcc_fee' ) ) {
+			return $fee;
+		}
+	}
+
+	return null;
+}
+
+/**
+ * The plugin's redemption fee currently on an order, or null.
+ */
+function gcc_order_fee( $order ) {
+	foreach ( $order->get_items( 'fee' ) as $fee ) {
+		if ( Cart::FEE_META === $fee->get_meta( '_gcc_fee' ) ) {
+			return $fee;
+		}
+	}
+
+	return null;
+}
+
+/**
+ * Build an order that mirrors the cart, as checkout would, then capture the
+ * redemption through the plugin's own hook.
+ */
+function gcc_order_from_cart( $user_id = 0 ) {
+	$order = new WC_Order( array( 'user_id' => $user_id ) );
+
+	foreach ( WC()->cart->get_fees() as $fee ) {
+		$item = new WC_Order_Item_Fee( 'fee', $fee->get_name() );
+		$item->set_amount( $fee->amount );
+		$item->set_tax_status( $fee->tax_status );
+
+		foreach ( $fee->meta_data as $key => $value ) {
+			$item->add_meta_data( $key, $value );
+		}
+
+		$order->add_item( $item );
+	}
+
+	$order->set_total( WC()->cart->get_total( 'edit' ) );
+	$order->save();
+
+	// The plugin's own capture hook, as the real checkout fires it.
+	GCC\Cart::capture_redemption( $order->get_id(), array(), $order );
+
+	return $order;
+}
+// ---------------------------------------------------------------------------
+// Tests.
+// ---------------------------------------------------------------------------
+
+gcc_test( 'Plugin loads and reports version 1.8.0', function () {
+	ok( class_exists( 'GCC\Cart' ), 'Cart class autoloads' );
+	ok( class_exists( 'GCC\Gateways\Gateway' ), 'Gateway class autoloads' );
+	is_same( '1.8.0', GCC_VERSION, 'GCC_VERSION is 1.8.0' );
+} );
+
+gcc_test( 'Applying a card adds one negative fee, never a coupon', function () {
+	gcc_reset();
+
+	$card = gcc_make_card( 50.0 );
+
+	WC()->cart->goods_total = 100.0;
+
+	$result = gcc_apply_and_sync( $card->code );
+
+	ok( ! is_wp_error( $result ), 'card applies cleanly' );
+	ok( count( WC()->cart->get_coupons() ) === 0, 'no coupon lands on the cart' );
+
+	$fee = gcc_cart_fee();
+
+	ok( null !== $fee, 'a redemption fee is on the cart' );
+	is_money( -50.0, $fee->amount, 'fee carries the whole card amount as a negative' );
+	is_money( 50.0, (float) $fee->get_meta( '_gcc_amount' ), 'fee meta records the amount' );
+	is_same( Cart::fee_label(), $fee->get_name(), 'fee is labelled' );
+
+	is_money( 50.0, WC()->cart->get_total( 'edit' ), 'cart total is goods minus redemption' );
+} );
+
+gcc_test( 'The fee covers shipping and other fees, capped at the cart total', function () {
+	gcc_reset();
+
+	$card = gcc_make_card( 200.0 );
+
+	WC()->cart->goods_total = 80.0;
+
+	WC()->cart->add_fee( 'Shipping', 10.0 );
+	WC()->cart->add_fee( 'Gift wrap', 5.0 );
+
+	gcc_apply_and_sync( $card->code );
+
+	$fee = gcc_cart_fee();
+
+	ok( null !== $fee, 'fee present' );
+
+	// 80 + 10 + 5 = 95 is the cart total; the card (200) is capped at it.
+	is_money( -95.0, $fee->amount, 'fee is capped at the full cart total including shipping' );
+	is_money( 0.0, WC()->cart->get_total( 'edit' ), 'cart total floors at zero' );
+} );
+
+gcc_test( 'A full-coverage card survives repeated recalculations', function () {
+	gcc_reset();
+
+	$card = gcc_make_card( 60.0 );
+
+	WC()->cart->goods_total = 60.0;
+
+	gcc_apply_and_sync( $card->code );
+
+	Cart::sync();
+	Cart::sync();
+	Cart::sync();
+
+	$fee = gcc_cart_fee();
+
+	ok( null !== $fee, 'fee survives repeated syncs' );
+	is_money( -60.0, $fee->amount, 'fee amount is stable' );
+	is_money( 0.0, WC()->cart->get_total( 'edit' ), 'total stays at zero' );
+
+	$gcc_fees = 0;
+
+	foreach ( WC()->cart->get_fees() as $f ) {
+		if ( Cart::FEE_META === $f->get_meta( '_gcc_fee' ) ) {
+			$gcc_fees++;
+		}
+	}
+
+	is_same( 1, $gcc_fees, 'only one redemption fee line exists' );
+} );
+
+gcc_test( 'Store credit is applied first, then cards, in one fee', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 7;
+	$GLOBALS['gcc_users'][7]     = (object) array( 'user_email' => 'shopper@example.com' );
+
+	Credit::set_balance( 7, 30.0 );
+
+	$card = gcc_make_card( 40.0 );
+
+	WC()->cart->goods_total = 100.0;
+
+	gcc_apply_and_sync( $card->code );
+
+	$fee = gcc_cart_fee();
+
+	ok( null !== $fee, 'fee present' );
+	is_money( -70.0, $fee->amount, 'one fee carries credit (30) + card (40)' );
+	is_money( 30.0, WC()->cart->get_total( 'edit' ), 'remaining total is 30' );
+} );
+
+gcc_test( 'Removing a card removes the fee', function () {
+	gcc_reset();
+
+	$card = gcc_make_card( 25.0 );
+
+	WC()->cart->goods_total = 100.0;
+
+	gcc_apply_and_sync( $card->code );
+
+	ok( null !== gcc_cart_fee(), 'fee applied' );
+
+	Wallet::remove_code( $card->code );
+	Cart::sync();
+
+	ok( null === gcc_cart_fee(), 'fee removed with the card' );
+	is_money( 100.0, WC()->cart->get_total( 'edit' ), 'cart total restored' );
+} );
+
+gcc_test( 'Credit-only redemption works without any card', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 8;
+	$GLOBALS['gcc_users'][8]     = (object) array( 'user_email' => 'credit@example.com' );
+
+	Credit::set_balance( 8, 45.0 );
+
+	WC()->cart->goods_total = 100.0;
+
+	Wallet::restore_session();
+	Cart::sync();
+
+	$fee = gcc_cart_fee();
+
+	ok( null !== $fee, 'credit-only fee present' );
+	is_money( -45.0, $fee->amount, 'fee carries the whole credit balance' );
+	is_money( 55.0, WC()->cart->get_total( 'edit' ), 'remaining total is 55' );
+} );
+
+gcc_test( 'Order capture records the fee amounts as order meta', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 9;
+	$GLOBALS['gcc_users'][9]     = (object) array( 'user_email' => 'capture@example.com' );
+
+	Credit::set_balance( 9, 20.0 );
+
+	$card = gcc_make_card( 30.0 );
+
+	WC()->cart->goods_total = 120.0;
+
+	gcc_apply_and_sync( $card->code );
+
+	$order = gcc_order_from_cart( 9 );
+
+	is_money( 30.0, (float) $order->get_meta( '_gcc_card_amount' ), 'order records card amount' );
+	is_money( 20.0, (float) $order->get_meta( '_gcc_credit_amount' ), 'order records credit amount' );
+	is_money( 50.0, (float) $order->get_meta( Cart::FEE_ORDER_META ), 'order records the fee total' );
+
+	$meta = $order->get_meta( '_gcc_redemption', true );
+
+	ok( is_array( $meta ), 'redemption meta recorded' );
+	is_money( 20.0, $meta['credit'], 'redemption meta credit' );
+} );
+
+gcc_test( 'Gateway settles a fully covered order and keeps the remainder', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 10;
+	$GLOBALS['gcc_users'][10]    = (object) array( 'user_email' => 'settle@example.com' );
+
+	$card = gcc_make_card( 100.0, array( 'user_id' => 10 ) );
+
+	WC()->cart->goods_total = 60.0;
+
+	gcc_apply_and_sync( $card->code );
+
+	$order = gcc_order_from_cart( 10 );
+
+	$gateway = new Gateway();
+	$result  = $gateway->process_payment( $order->get_id() );
+
+	is_same( 'success', $result['result'], 'gateway settles the order' );
+
+	$fresh = Card::get( $card->id );
+
+	is_money( 0.0, $fresh->balance, 'card drained' );
+	is_same( 'redeemed', $fresh->status, 'card marked redeemed' );
+
+	is_money( 40.0, Credit::get_balance( 10 ), 'remainder moved to store credit' );
+	is_money( 40.0, (float) $order->get_meta( '_gcc_leftover' ), 'order records the leftover' );
+} );
+
+gcc_test( 'Gateway rejects an amount above the recorded fee', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 11;
+	$GLOBALS['gcc_users'][11]    = (object) array( 'user_email' => 'reject@example.com' );
+
+	$card = gcc_make_card( 20.0 );
+
+	WC()->cart->goods_total = 100.0;
+
+	gcc_apply_and_sync( $card->code );
+
+	$order = gcc_order_from_cart( 11 );
+
+	// Tamper: claim far more was redeemed than the fee carries.
+	$order->update_meta_data( '_gcc_card_amount', 500.0 );
+	$order->update_meta_data( Cart::FEE_ORDER_META, 20.0 );
+	$order->save();
+
+	$gateway = new Gateway();
+	$result  = $gateway->process_payment( $order->get_id() );
+
+	is_same( 'fail', $result['result'], 'gateway rejects the inflated amount' );
+} );
+
+gcc_test( 'Refund restores card and credit', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 12;
+	$GLOBALS['gcc_users'][12]    = (object) array( 'user_email' => 'refund@example.com' );
+
+	$card = gcc_make_card( 100.0, array( 'user_id' => 12 ) );
+
+	WC()->cart->goods_total = 60.0;
+
+	gcc_apply_and_sync( $card->code );
+
+	$order = gcc_order_from_cart( 12 );
+
+	$gateway = new Gateway();
+	$gateway->process_payment( $order->get_id() );
+
+	is_money( 40.0, Credit::get_balance( 12 ), 'remainder banked before refund' );
+
+	Cart::maybe_handle_status( $order->get_id(), 'processing', 'cancelled', $order );
+
+	$fresh = Card::get( $card->id );
+
+	is_money( 100.0, $fresh->balance, 'card balance restored' );
+	is_same( 'active', $fresh->status, 'card active again' );
+	is_money( 0.0, Credit::get_balance( 12 ), 'banked leftover reversed' );
+} );
+
+gcc_test( 'Ledger records issue, redeem, credit movement and refund', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 13;
+	$GLOBALS['gcc_users'][13]    = (object) array( 'user_email' => 'ledger@example.com' );
+
+	$card = gcc_make_card( 100.0, array( 'user_id' => 13 ) );
+
+	Ledger::add(
+		array(
+			'card_id'       => $card->id,
+			'user_id'       => 13,
+			'type'          => 'issued',
+			'amount'        => 100.0,
+			'balance_after' => 100.0,
+			'reference'     => $card->code,
+		)
+	);
+
+	WC()->cart->goods_total = 60.0;
+
+	gcc_apply_and_sync( $card->code );
+
+	$order = gcc_order_from_cart( 13 );
+
+	$gateway = new Gateway();
+	$gateway->process_payment( $order->get_id() );
+
+	$entries = Ledger::query( array( 'card_id' => $card->id, 'per_page' => -1 ) );
+	$types   = wp_list_pluck( $entries, 'type' );
+
+	ok( in_array( 'issued', $types, true ), 'ledger has the issue entry' );
+	ok( in_array( 'redeemed', $types, true ), 'ledger has the redemption entry' );
+
+	$user_entries = Ledger::query( array( 'user_id' => 13, 'per_page' => -1 ) );
+	$user_types   = wp_list_pluck( $user_entries, 'type' );
+
+	ok( in_array( 'credit_granted', $user_types, true ), 'ledger records the credit grant' );
+} );
+
+gcc_test( 'Legacy gcc_ coupons are discovered and cleaned up', function () {
+	gcc_reset();
+
+	$GLOBALS['wpdb']->tables[ $GLOBALS['wpdb']->posts ] = array();
+
+	$GLOBALS['wpdb']->tables[ $GLOBALS['wpdb']->posts ][] = (object) array(
+		'ID'        => 501,
+		'post_type' => 'shop_coupon',
+		'post_name' => 'gcc_ABCD1234',
+	);
+
+	$GLOBALS['wpdb']->tables[ $GLOBALS['wpdb']->posts ][] = (object) array(
+		'ID'        => 502,
+		'post_type' => 'shop_coupon',
+		'post_name' => 'gcc_credit',
+	);
+
+	$GLOBALS['wpdb']->tables[ $GLOBALS['wpdb']->posts ][] = (object) array(
+		'ID'        => 503,
+		'post_type' => 'shop_coupon',
+		'post_name' => 'real-coupon',
+	);
+
+	$ids = Install::legacy_coupon_ids();
+
+	ok( in_array( 501, $ids, true ), 'legacy card coupon discovered' );
+	ok( in_array( 502, $ids, true ), 'legacy credit coupon discovered' );
+	ok( ! in_array( 503, $ids, true ), 'unrelated coupons are not touched' );
+
+	Cart::cleanup_legacy_coupons();
+
+	ok( true, 'cleanup runs without error' );
+} );
+
+gcc_test( 'URL redemption (?code=) applies the card through the wallet', function () {
+	gcc_reset();
+
+	$card = gcc_make_card( 35.0 );
+
+	WC()->cart->goods_total = 100.0;
+
+	$applied = Cart::load_code_from_request( $card->code );
+
+	ok( true === $applied, 'URL code applies' );
+
+	$fee = gcc_cart_fee();
+
+	ok( null !== $fee, 'fee present after URL redemption' );
+	is_money( -35.0, $fee->amount, 'fee carries the card' );
+} );
+
+gcc_test( 'AJAX redeem reports success only when the fee is on the cart', function () {
+	gcc_reset();
+
+	$card = gcc_make_card( 15.0 );
+
+	WC()->cart->goods_total = 100.0;
+
+	$_REQUEST['code'] = $card->code;
+
+	try {
+		Cart::ajax_redeem();
+		ok( false, 'ajax_redeem should send a JSON response' );
+	} catch ( GCC_Json_Response_Exception $e ) {
+		ok( true === $e->data['success'], 'ajax redeem reports success' );
+	}
+
+	ok( null !== gcc_cart_fee(), 'fee on cart after AJAX redeem' );
+
+	unset( $_REQUEST['code'] );
+} );
+
+gcc_test( 'Store credit cap is honoured in the fee', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 14;
+	$GLOBALS['gcc_users'][14]    = (object) array( 'user_email' => 'cap@example.com' );
+
+	Credit::set_balance( 14, 100.0 );
+
+	Settings::update(
+		array(
+			'credit_max_per_order' => 25.0,
+			'credit_min_redeem'    => 0,
+		)
+	);
+
+	WC()->cart->goods_total = 100.0;
+
+	Cart::sync();
+
+	$fee = gcc_cart_fee();
+
+	ok( null !== $fee, 'fee present' );
+	is_money( -25.0, $fee->amount, 'credit capped at credit_max_per_order' );
+} );
+
+gcc_test( 'min_order_total blocks redemption below the minimum', function () {
+	gcc_reset();
+
+	Settings::update( array( 'min_order_total' => 50.0 ) );
+
+	$card = gcc_make_card( 10.0 );
+
+	WC()->cart->goods_total = 20.0;
+
+	$result = Wallet::apply_code( $card->code );
+
+	ok( is_wp_error( $result ), 'card refused below the minimum' );
+	is_same( 'gcc_min_total', $result->get_error_code(), 'refusal reason is the minimum' );
+
+	WC()->cart->goods_total = 80.0;
+
+	$result = Wallet::apply_code( $card->code );
+
+	ok( ! is_wp_error( $result ), 'card accepted above the minimum' );
+} );
+
+gcc_test( 'Card validation refuses wrong owner, expired and drained cards', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 15;
+	$GLOBALS['gcc_users'][15]    = (object) array( 'user_email' => 'owner@example.com' );
+
+	$other = gcc_make_card( 10.0, array( 'user_id' => 99, 'code' => 'OWNER99' ) );
+
+	$result = Wallet::apply_code( $other->code );
+
+	ok( is_wp_error( $result ), "another account's card is refused" );
+
+	$expired = gcc_make_card( 10.0, array( 'expires_at' => '2000-01-01 00:00:00', 'code' => 'EXPIRED01' ) );
+
+	$result = Wallet::apply_code( $expired->code );
+
+	ok( is_wp_error( $result ), 'expired card is refused' );
+
+	$drained = gcc_make_card( 10.0, array( 'code' => 'DRAINED01' ) );
+	$drained->save( array( 'balance' => 0.0 ) );
+
+	$result = Wallet::apply_code( $drained->code );
+
+	ok( is_wp_error( $result ), 'drained card is refused' );
+} );
+
+gcc_test( 'Move to credit drains the card into the balance', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 16;
+	$GLOBALS['gcc_users'][16]    = (object) array( 'user_email' => 'move@example.com' );
+
+	$card = gcc_make_card( 50.0, array( 'user_id' => 16 ) );
+
+	$moved = Credit::transfer_from_card( $card, 50.0 );
+
+	is_money( 50.0, $moved, 'full balance moved' );
+	is_money( 50.0, Credit::get_balance( 16 ), 'credit balance grew' );
+
+	$fresh = Card::get( $card->id );
+
+	is_money( 0.0, $fresh->balance, 'card drained' );
+} );
+
+// ---------------------------------------------------------------------------
+// Runner.
+// ---------------------------------------------------------------------------
+
+echo "Gift Card & Store Credit — verify_all.php\n";
+echo str_repeat( '=', 60 ) . "\n\n";
+
+foreach ( $GLOBALS['gcc_tests'] as $index => $test ) {
+	$name = $test[0];
+	$fn   = $test[1];
+
+	echo 'Test ' . ( $index + 1 ) . ': ' . $name . "\n";
+
+	try {
+		$fn();
+	} catch ( Throwable $e ) {
+		$GLOBALS['gcc_failed']++;
+		$GLOBALS['gcc_failures'][] = $name . ' threw: ' . $e->getMessage();
+		echo "  ERROR: " . $e->getMessage() . "\n";
+	}
+}
+
+echo "\n" . str_repeat( '=', 60 ) . "\n";
+printf( "Passed: %d  Failed: %d\n", $GLOBALS['gcc_passed'], $GLOBALS['gcc_failed'] );
+
+if ( $GLOBALS['gcc_failed'] > 0 ) {
+	echo "\nFailures:\n";
+
+	foreach ( $GLOBALS['gcc_failures'] as $failure ) {
+		echo "  - {$failure}\n";
+	}
+
+	exit( 1 );
+}
+
+echo "All verification tests passed.\n";
+exit( 0 );

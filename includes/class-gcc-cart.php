@@ -10,18 +10,13 @@ namespace GCC;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Hooks the redemption flow into WooCommerce coupons, fees and totals.
+ * Hooks the redemption flow into WooCommerce fees and totals.
+ *
+ * Since 1.8.0 a redemption travels on a single negative cart fee, never on
+ * coupons: the fee covers goods, shipping and any other fees with one
+ * mechanism, capped at the cart total.
  */
-class Cart {
-
-	/**
-	 * Coupon code used to carry a single card's value.
-	 *
-	 * @var string
-	 */
-	const COUPON_PREFIX = 'gcc_';
-
-	/**
+class Cart {	/**
 	 * Query-string parameter that carries a gift card code into the cart or checkout.
 	 *
 	 * Makes "apply this card" links and QR codes work: the code is validated and
@@ -39,7 +34,7 @@ class Cart {
 	protected static $syncing = false;
 
 	/**
-	 * Whether the plugin may add/remove cart coupons right now.
+	 * Whether the plugin may add/remove cart fees right now.
 	 *
 	 * @var bool
 	 */
@@ -49,7 +44,6 @@ class Cart {
 	 * Register hooks.
 	 */
 	public static function init() {
-		add_action( 'woocommerce_init', array( __CLASS__, 'register_coupons' ) );
 		add_action( 'woocommerce_init', array( __CLASS__, 'restore_wallet' ), 5 );
 		add_action( 'woocommerce_order_status_completed', array( __CLASS__, 'forget_wallet' ), 30 );
 
@@ -57,11 +51,9 @@ class Cart {
 		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'capture_redemption' ), 10, 3 );
 		add_action( 'woocommerce_order_status_changed', array( __CLASS__, 'maybe_handle_status' ), 20, 4 );
 
-		// Label the hidden gift card / store credit coupons on the cart and
-		// checkout totals so the shopper can see the discount was accepted, and
-		// strip the generic "[Remove]" coupon link (removal is handled by the
-		// wallet UI — removing the hidden coupon directly would not refund the
-		// card and would leave the wallet out of sync).
+		// Label and clean up the legacy hidden gift card / store credit coupons
+		// that 1.7.x may still have put on a cart, so an in-flight checkout
+		// survives the upgrade instead of showing "Coupon: gcc_xxx".
 		add_filter( 'woocommerce_cart_totals_coupon_label', array( __CLASS__, 'cart_coupon_label' ), 10, 2 );
 		add_filter( 'woocommerce_cart_totals_coupon_html', array( __CLASS__, 'cart_coupon_html' ), 10, 3 );
 
@@ -217,118 +209,127 @@ class Cart {
 	}
 
 	/**
-	 * Ensure the plugin's hidden coupons exist.
+	 * Legacy hidden fixed-cart coupons from 1.7.x.
+	 *
+	 * Redemption no longer travels on coupons; it travels on a single negative
+	 * cart fee (see FEE_* constants). The coupon posts created by older versions
+	 * are still in the database, so they are cleaned up when WooCommerce loads.
 	 */
-	public static function register_coupons() {
-		if ( ! class_exists( 'WC_Coupon' ) ) {
-			return;
-		}
-
-		foreach ( Wallet::applied() as $card ) {
-			self::ensure_coupon( $card );
-		}
-
-		if ( Wallet::credit_allowed() ) {
-			self::ensure_coupon( null, 'credit' );
-		}
-	}
+	const LEGACY_COUPON_PREFIX = 'gcc_';
 
 	/**
-	 * Create or update the fixed-cart coupon backing a card or credit.
+	 * Meta key marking a cart fee line as a gift card / store credit redemption.
 	 *
-	 * @param \GCC\Card|null $card Card, or null for store credit.
-	 * @param string         $kind 'card' or 'credit'.
-	 * @return \WC_Coupon|null
+	 * @var string
 	 */
-	public static function ensure_coupon( $card, $kind = 'card' ) {
-		if ( ! class_exists( 'WC_Coupon' ) ) {
-			return null;
-		}
-
-		$code  = self::coupon_code( $card, $kind );
-		$amount = 'credit' === $kind
-			? Wallet::apply_credit()
-			: ( $card ? $card->get_available() : 0.0 );
-
-		$amount = round( (float) $amount, wc_get_rounding_precision() );
-
-		if ( $amount <= 0 ) {
-			return null;
-		}
-
-		$existing = new \WC_Coupon( $code );
-
-		if ( $existing->get_id() ) {
-			$coupon = $existing;
-		} else {
-			$coupon = new \WC_Coupon();
-			$coupon->set_code( $code );
-		}
-
-		$coupon->set_amount( $amount );
-		$coupon->set_discount_type( 'fixed_cart' );
-		$coupon->set_virtual( true );
-		$coupon->set_individual_use( false );
-		$coupon->set_usage_limit_per_user( 0 );
-		$coupon->set_email_restrictions( array() );
-
-		if ( $card ) {
-			$coupon->set_usage_limit( 0 );
-		}
-
-		// Keep the coupon off public lists and out of coupon emails.
-		update_post_meta( $coupon->get_id(), '_gcc_hidden', 'yes' );
-
-		$coupon->save();
-
-		return $coupon;
-	}
+	const FEE_META = '_gcc_redemption_fee';
 
 	/**
-	 * Build the coupon code for a card or for credit.
+	 * Order meta key holding the total of the plugin's fee lines.
 	 *
-	 * @param \GCC\Card|null $card Card.
-	 * @param string         $kind 'card' or 'credit'.
+	 * @var string
+	 */
+	const FEE_ORDER_META = '_gcc_fee_amount';
+
+	/**
+	 * Label of the single fee line carrying the whole redemption amount.
+	 *
 	 * @return string
 	 */
-	public static function coupon_code( $card, $kind = 'card' ) {
-		if ( 'credit' === $kind || ! $card ) {
-			return self::COUPON_PREFIX . 'credit';
-		}
-
-		return self::COUPON_PREFIX . Card::normalize_code( $card->code );
+	public static function fee_label() {
+		return __( 'Gift card / store credit', 'giftcard-credit' );
 	}
 
 	/**
-	 * Remove the plugin's coupons from the cart.
+	 * Delete the hidden fixed-cart coupons 1.7.x created, and drop any of them
+	 * still sitting on the current cart.
+	 *
+	 * Redemption has travelled on a single negative cart fee since 1.8.0; the
+	 * coupon posts would otherwise linger in the database and a cart carried
+	 * over from an older version would keep discounting through them.
 	 */
-	public static function clear_coupons() {
-		if ( ! WC()->cart ) {
+	public static function cleanup_legacy_coupons() {
+		$ids = \GCC\Install::legacy_coupon_ids();
+
+		foreach ( $ids as $id ) {
+			wp_delete_post( $id, true );
+		}
+
+		if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
 			return;
 		}
 
 		foreach ( WC()->cart->get_coupons() as $code => $coupon ) {
-			if ( 0 === strpos( $code, self::COUPON_PREFIX ) ) {
-				if ( ! self::$mutating ) {
-					continue;
-				}
-
+			if ( 0 === strpos( $code, self::LEGACY_COUPON_PREFIX ) ) {
 				WC()->cart->remove_coupon( $code );
 			}
 		}
 	}
 
 	/**
-	 * Sync cart coupons with the current redemption state.
+	 * The cart total a redemption is measured against, before the plugin's own
+	 * fee is taken into account.
 	 *
-	 * Runs on every cart/checkout update so the totals always reflect the
-	 * cards and credit that are actually valid right now.
+	 * This is the full cart total — goods, shipping and any other fees — minus
+	 * the fee lines the plugin itself added, so a gift card can cover the
+	 * postage as well as the goods. The fee lines are subtracted because this
+	 * runs after the totals were calculated: get_total('edit') already carries
+	 * this round's redemption fee, and without the add-back a card covering
+	 * the whole order would look like a 0 order and the fee would collapse.
 	 *
-	 * WooCommerce recalculates totals whenever a coupon is applied or removed,
-	 * so a naive "clear then re-apply" here would remove the coupon it has just
-	 * added and trigger the calculation again, forever. Applying and removing
-	 * are therefore suppressed while a sync is already running, and the whole
-	 * body is guarded by a re-entrancy flag.
+	 * @return float
+	 */
+	public static function redeemable_total() {
+		if ( ! WC()->cart ) {
+			return 0.0;
+		}
+
+		$total = (float) WC()->cart->get_total( 'edit' );
+
+		return round( $total + self::cart_fee_total(), wc_get_rounding_precision() );
+	}
+
+	/**
+	 * Total value of the plugin's fee lines currently on the cart.
+	 *
+	 * Negative amounts, so the sum is subtracted from the cart total to get
+	 * the redeemable total.
+	 *
+	 * @return float
+	 */
+	protected static function cart_fee_total() {
+		if ( ! WC()->cart ) {
+			return 0.0;
+		}
+
+		$total = 0.0;
+
+		foreach ( WC()->cart->get_fees() as $fee ) {
+			if ( self::is_gcc_fee( $fee ) ) {
+				$total += (float) $fee->amount;
+			}
+		}
+
+		return round( $total, wc_get_rounding_precision() );
+	}
+
+	/**
+	 * Whether a fee line belongs to this plugin's redemption.
+	 *
+	 * @param object $fee Cart fee item.
+	 * @return bool
+	 */
+	protected static function is_gcc_fee( $fee ) {
+		return $fee && self::FEE_META === $fee->get_meta( '_gcc_fee' );
+	}
+
+	/**
+	 * Sync the cart's redemption fee with the current wallet state.
+	 *
+	 * Runs after WooCommerce has calculated the totals on every cart/checkout
+	 * update, so the fee always reflects the cards and credit that are actually
+	 * valid right now. Mutations are suppressed while a sync is already running
+	 * (the fee add/remove below recalculates the cart and would re-enter).
 	 */
 	public static function sync() {
 		if ( ! WC()->cart || self::$syncing ) {
@@ -347,34 +348,29 @@ class Cart {
 	}
 
 	/**
-	 * Replace the cart's plugin coupons so they match the redemption state.
+	 * Replace the cart's redemption fee so it matches the redemption state.
 	 *
-	 * Coupon mutations are swallowed while syncing so that the recalculations
-	 * they trigger do not re-enter sync().
+	 * Fee mutations are swallowed while syncing so that the recalculations they
+	 * trigger do not re-enter sync().
 	 */
 	protected static function do_sync() {
 		// The session is loaded by the time totals are calculated on every kind of
 		// request, including the Store API requests the block checkout uses (where
 		// woocommerce_init runs before the session is available). Restoring here
 		// keeps the wallet in step with the cart on those requests, instead of
-		// clearing the coupons and giving up.
+		// dropping the fee and giving up.
 		Wallet::restore_session();
 
-		self::clear_coupons();
+		self::clear_fee();
 
-		// Snapshot the undiscounted total BEFORE any coupon is applied. Each
-		// apply_coupon() below recalculates the cart immediately, so anything
-		// computed from the live cart afterwards would already include the
-		// discounts applied so far and the remaining amount would collapse.
-		//
-		// The coupon totals are added back because this runs after the totals were
-		// already worked out: get_total('edit') still carries this round's
-		// gift card / credit discount. Without the add-back a card covering the
-		// whole order looks like a £0 order, the early return below fires, and the
-		// coupon just applied in the previous request is dropped — the card then
-		// flickers off and on as the cart recalculates.
-		$order_total = (float) WC()->cart->get_total( 'edit' );
-		$order_total += self::applied_gcc_discount_total();
+		self::$card_use   = 0.0;
+		self::$credit_use = 0.0;
+
+		// One mechanism for the whole amount: a single negative fee covering
+		// goods, shipping and any other fees, capped at the cart total. Store
+		// credit goes first against the undiscounted total so a card applied
+		// afterwards cannot shrink the pool the credit is measured against.
+		$order_total = self::redeemable_total();
 
 		if ( $order_total <= 0 ) {
 			return;
@@ -382,8 +378,7 @@ class Cart {
 
 		$remaining = $order_total;
 
-		// Store credit first, against the undiscounted total, so a card applied
-		// afterwards cannot shrink the pool the credit is measured against.
+		// Store credit first.
 		if ( Wallet::credit_allowed() && $remaining > 0 ) {
 			$balance = Credit::get_balance( get_current_user_id() );
 			$cap     = (float) Settings::get( 'credit_max_per_order' );
@@ -392,9 +387,8 @@ class Cart {
 			$use     = round( min( $balance, $pool ), wc_get_rounding_precision() );
 
 			if ( $use > 0 && ( $min <= 0 || $use >= $min ) ) {
-				if ( self::apply_card_coupon( null, $use, 'credit' ) ) {
-					$remaining = round( $remaining - $use, wc_get_rounding_precision() );
-				}
+				self::$credit_use = $use;
+				$remaining = round( $remaining - $use, wc_get_rounding_precision() );
 			}
 		}
 
@@ -407,83 +401,122 @@ class Cart {
 
 			$use = round( min( $available, $remaining ), wc_get_rounding_precision() );
 
-			if ( self::apply_card_coupon( $card, $use ) ) {
-				$remaining = round( $remaining - $use, wc_get_rounding_precision() );
-			}
+			self::$card_use += $use;
+			$remaining = round( $remaining - $use, wc_get_rounding_precision() );
+		}
+
+		$total_use = round( self::$card_use + self::$credit_use, wc_get_rounding_precision() );
+
+		if ( $total_use > 0 && self::$mutating ) {
+			self::add_fee( $total_use );
 		}
 	}
 
 	/**
-	 * Total discount the plugin's own coupons currently carry on the cart.
+	 * Amount the current sync intends to take from store credit.
 	 *
-	 * Used to recover the undiscounted order total in do_sync(), which runs after
-	 * the totals were already calculated.
-	 *
-	 * @return float
+	 * @var float
 	 */
-	protected static function applied_gcc_discount_total() {
+	protected static $credit_use = 0.0;
+
+	/**
+	 * Amount the current sync intends to take from gift cards.
+	 *
+	 * @var float
+	 */
+	protected static $card_use = 0.0;
+
+	/**
+	 * Remove the plugin's fee lines from the cart.
+	 */
+	public static function clear_fee() {
 		if ( ! WC()->cart ) {
-			return 0.0;
+			return;
 		}
 
-		$total = 0.0;
+		foreach ( WC()->cart->get_fees() as $key => $fee ) {
+			if ( self::is_gcc_fee( $fee ) ) {
+				if ( ! self::$mutating ) {
+					continue;
+				}
 
-		foreach ( WC()->cart->get_coupons() as $code => $coupon ) {
-			if ( 0 !== strpos( $code, self::COUPON_PREFIX ) ) {
-				continue;
+				WC()->cart->remove_fee( $key );
 			}
-
-			$total += (float) WC()->cart->get_coupon_discount_amount( $code, false );
 		}
-
-		return round( $total, wc_get_rounding_precision() );
 	}
 
 	/**
-	 * Create or refresh the hidden coupon carrying $use, and put it on the cart.
+	 * Add the redemption fee line to the cart.
 	 *
-	 * @param \GCC\Card|null $card Card, or null for store credit.
-	 * @param float          $use  Amount to carry.
-	 * @param string         $kind 'card' or 'credit'.
-	 * @return bool Whether the coupon was applied.
+	 * One fee carries the whole amount — gift cards and store credit combined —
+	 * so there is a single mechanism for goods, shipping and any other fees.
+	 *
+	 * @param float $amount Positive amount to deduct.
+	 * @return bool Whether the fee was added.
 	 */
-	protected static function apply_card_coupon( $card, $use, $kind = 'card' ) {
-		if ( ! class_exists( 'WC_Coupon' ) || ! WC()->cart || $use <= 0 ) {
+	protected static function add_fee( $amount ) {
+		if ( ! WC()->cart || $amount <= 0 ) {
 			return false;
 		}
 
-		$code = self::coupon_code( $card, $kind );
+		$amount = round( $amount, wc_get_rounding_precision() );
 
-		$coupon = new \WC_Coupon( $code );
+		// Cap at the cart total: the redemption may not push the total negative.
+		$cap = self::redeemable_total();
 
-		if ( ! $coupon->get_id() ) {
-			$coupon = new \WC_Coupon();
-			$coupon->set_code( $code );
+		if ( $cap > 0 && $amount > $cap ) {
+			$amount = round( $cap, wc_get_rounding_precision() );
 		}
 
-		$coupon->set_amount( $use );
-		$coupon->set_discount_type( 'fixed_cart' );
-		$coupon->set_virtual( true );
-		$coupon->set_individual_use( false );
+		if ( $amount <= 0 ) {
+			return false;
+		}
 
-		update_post_meta( $coupon->get_id(), '_gcc_hidden', 'yes' );
-		$coupon->save();
+		$fee = new \WC_Order_Item_Fee();
+		$fee->set_name( self::fee_label() );
+		$fee->set_amount( -$amount );
 
-		$applied = in_array( $code, array_keys( (array) WC()->cart->get_coupons() ), true );
+		// Tax is not recalculated on the fee by default. Gift cards and credit
+		// are a payment for the order, not a discount on goods, and the VAT on
+		// the order was already worked out on the full amounts; leaving the fee
+		// taxable would let the negative line reduce the tax collected below
+		// what the goods and shipping owe. Stores that price tax differently
+		// can opt in with the filter below.
+		$fee->set_tax_class( '' );
+		$fee->set_tax_status( apply_filters( 'gcc_fee_tax_status', 'taxable' ) );
 
-		if ( ! $applied && self::$mutating ) {
-			// apply_coupon() is what actually puts the code on the cart, and it
-			// refuses when WooCommerce's "Enable the use of coupon codes" setting is
-			// off. Reporting success anyway would tell the shopper the card is on the
-			// order while the total stays full price.
-			if ( ! WC()->cart->apply_coupon( $code ) ) {
-				return false;
+		$fee->add_meta_data( '_gcc_fee', self::FEE_META, true );
+		$fee->add_meta_data( '_gcc_amount', $amount, true );
+
+		$added = WC()->cart->add_fee( self::fee_label(), -$amount, false, apply_filters( 'gcc_fee_tax_status', 'taxable' ) );
+
+		if ( ! $added ) {
+			return false;
+		}
+
+		// add_fee() re-runs the totals, which re-enters sync(); the re-entrancy
+		// guard swallows that. The cart hands back its own fee item objects,
+		// freshly created by WC_Cart::add_fee() without any of the meta the item
+		// built above carries. Mark the line the cart holds — the one just added,
+		// identified by amount and label, so a pre-existing unmarked fee is never
+		// adopted — so is_gcc_fee() can find it on the next sync.
+		foreach ( WC()->cart->get_fees() as $cart_fee ) {
+			// Only adopt the line just added: unmarked, carrying this fee's own
+			// negative amount and label. A pre-existing fee — shipping, gift wrap,
+			// or an earlier redemption line — is left alone.
+			if ( self::is_gcc_fee( $cart_fee )
+				|| abs( (float) $cart_fee->amount + $amount ) > 0.0001
+				|| self::fee_label() !== $cart_fee->get_name() ) {
+				continue;
 			}
 
-			$applied = true;
+			$cart_fee->set_amount( -$amount );
+			$cart_fee->add_meta_data( '_gcc_fee', self::FEE_META, true );
+			$cart_fee->add_meta_data( '_gcc_amount', $amount, true );
+			$cart_fee->save();
 		}
 
-		return $applied;
+		return true;
 	}
 
 	/**
@@ -492,14 +525,15 @@ class Cart {
 	public static function hook_sync() {
 		add_action( 'woocommerce_after_calculate_totals', array( __CLASS__, 'sync' ), 5 );
 		add_action( 'woocommerce_mini_cart_update', array( __CLASS__, 'sync' ), 20 );
+		add_action( 'woocommerce_init', array( __CLASS__, 'cleanup_legacy_coupons' ) );
 	}
 
 	/**
 	 * Record the redemption amounts on the order before payment.
 	 *
-	 * @param int        $order_id Order id.
-	 * @param array      $posted   Checkout fields.
-	 * @param \WC_Order  $order    Order object.
+	 * @param int       $order_id Order id.
+	 * @param array     $posted   Checkout fields.
+	 * @param \WC_Order $order    Order object.
 	 */
 	public static function capture_redemption( $order_id, $posted = array(), $order = null ) {
 		$order = $order ? $order : wc_get_order( $order_id );
@@ -508,70 +542,64 @@ class Cart {
 			return;
 		}
 
-		// The gift card and store credit are applied to the cart as hidden
-		// fixed-cart coupons, so by the time the order exists they have already
-		// reduced the order total. The amounts to charge through the gateway are
-		// therefore the DISCOUNT the coupons carried — not the post-discount
-		// grand total. Clamping to the grand total broke both common cases:
-		//   - a card that covers the whole order left a $0 total, so the card
-		//     was clamped to $0 and the gateway saw "nothing applied";
-		//   - a card plus credit on a larger cart summed above the remaining
-		//     total and the gateway rejected the payment as "exceeds total".
-		//
-		// Read the actual coupon amounts off the order's coupon lines instead.
-		$card_amount  = 0.0;
-		$card_entries = array();
-		$seen         = array();
+		// The gift card and store credit travel on the order as a single
+		// negative fee line (see add_fee()), so by the time the order exists
+		// they have already reduced the order total. The amounts to charge
+		// through the gateway are the fee's own amounts — never the
+		// post-fee grand total, which a full-coverage card would have driven
+		// to zero.
+		$card_amount   = 0.0;
+		$credit_amount = 0.0;
+		$fee_total     = 0.0;
+		$seen          = array();
 
-		foreach ( $order->get_items( 'coupon' ) as $item ) {
-			$code = (string) $item->get_code();
+		foreach ( self::order_fee_items( $order ) as $item ) {
+			$amount = (float) $item->get_meta( '_gcc_amount' );
 
-			if ( 0 !== strpos( $code, self::COUPON_PREFIX ) ) {
+			if ( $amount <= 0 ) {
 				continue;
 			}
 
-			// The coupon line's own discount is only populated once
-			// WC_Discounts has run against it. Fall back to the coupon object's
-			// amount, which is what the hidden coupon was created with, so the
-			// capture is correct even when the line discount has not been set
-			// (e.g. an order assembled outside the normal checkout flow).
-			$discount = round( (float) $item->get_discount(), wc_get_rounding_precision() );
+			$fee_total += $amount;
 
-			if ( $discount <= 0 ) {
-				$coupon_obj = new \WC_Coupon( $code );
+			$kind = (string) $item->get_meta( '_gcc_kind' );
 
-				if ( $coupon_obj->get_id() ) {
-					$discount = round( (float) $coupon_obj->get_amount(), wc_get_rounding_precision() );
+			if ( 'credit' === $kind ) {
+				$credit_amount += $amount;
+				continue;
+			}
+
+			if ( 'card' === $kind ) {
+				$card_id = (int) $item->get_meta( '_gcc_card_id' );
+				$card    = $card_id ? Card::get( $card_id ) : null;
+
+				if ( $card ) {
+					$card_amount += $amount;
+					$seen[ $card->id ] = true;
 				}
-			}
 
-			if ( $discount <= 0 ) {
 				continue;
 			}
 
-			if ( self::COUPON_PREFIX . 'credit' === $code ) {
-				$card_amount_credit = $discount;
-				continue;
+			// A fee line without a kind breakdown (e.g. an order assembled
+			// outside the normal checkout flow): split it by what the wallet
+			// intended, credit first, then cards.
+			$credit_amount += min( self::$credit_use, $amount );
+			$leftover       = round( $amount - min( self::$credit_use, $amount ), wc_get_rounding_precision() );
+
+			if ( $leftover > 0 ) {
+				$card_amount += $leftover;
 			}
-
-			// A card coupon. Resolve it back to the card so the ledger records
-			// the right card id and the settle() loop can drain the right row.
-			$card = self::card_for_coupon_code( $code );
-
-			if ( $card ) {
-				$card_entries[] = array(
-					'card_id' => $card->id,
-					'code'    => $card->code,
-					'spent'   => $discount,
-				);
-				$seen[ $card->id ] = true;
-			}
-
-			$card_amount += $discount;
 		}
 
-		// Fall back to the wallet state for any applied card whose coupon line
-		// did not carry a discount (e.g. an order built without coupon lines).
+		$card_entries = array();
+
+		// A fee line without a kind breakdown already carried the card's amount
+		// into $card_amount through the split above. Only cards the fee never
+		// mentioned (an order assembled without the cart fee, e.g. a direct
+		// checkout) still need their balance added here, and then only up to the
+		// shortfall the fee left — never the card's whole balance on top of an
+		// amount the fee already recorded.
 		foreach ( Wallet::applied() as $card ) {
 			if ( isset( $seen[ $card->id ] ) ) {
 				continue;
@@ -583,25 +611,35 @@ class Cart {
 				continue;
 			}
 
+			$shortfall = round( $fee_total - $card_amount - $credit_amount, wc_get_rounding_precision() );
+			$use       = round( min( $available, max( 0.0, $shortfall ) ), wc_get_rounding_precision() );
+
+			if ( $use <= 0 ) {
+				continue;
+			}
+
 			$card_entries[] = array(
 				'card_id' => $card->id,
 				'code'    => $card->code,
-				'spent'   => $available,
+				'spent'   => $use,
 			);
 
-			$card_amount += $available;
+			$card_amount += $use;
 		}
 
-		$credit_amount = 0.0;
+		if ( ! $fee_total && ( self::$card_use > 0 || self::$credit_use > 0 ) ) {
+			// No fee line on the order but the wallet carried amounts (e.g. an
+			// order built without going through the cart sync). Fall back to
+			// the wallet's own intent so the capture is still correct.
+			$card_amount   = self::$card_use;
+			$credit_amount = self::$credit_use;
+			$fee_total     = round( $card_amount + $credit_amount, wc_get_rounding_precision() );
+		}
 
-		if ( Wallet::credit_allowed() ) {
-			$credit_amount = isset( $card_amount_credit ) ? $card_amount_credit : 0.0;
+		if ( Wallet::credit_allowed() && ! $credit_amount ) {
+			$credit_amount = (float) $order->get_meta( '_gcc_credit_amount' );
 
-			if ( ! $credit_amount ) {
-				$credit_amount = (float) $order->get_meta( '_gcc_credit_amount' );
-			}
-
-			if ( ! $credit_amount ) {
+			if ( ! $credit_amount && ! $fee_total ) {
 				$credit_amount = min(
 					Credit::get_balance( (int) $order->get_user_id() ),
 					max( 0.0, (float) $order->get_total() ) + $card_amount
@@ -609,11 +647,12 @@ class Cart {
 			}
 		}
 
-		$card_amount = round( $card_amount, wc_get_rounding_precision() );
+		$card_amount   = round( $card_amount, wc_get_rounding_precision() );
 		$credit_amount = round( $credit_amount, wc_get_rounding_precision() );
 
 		$order->update_meta_data( '_gcc_card_amount', $card_amount );
 		$order->update_meta_data( '_gcc_credit_amount', $credit_amount );
+		$order->update_meta_data( self::FEE_ORDER_META, round( $fee_total, wc_get_rounding_precision() ) );
 		$order->update_meta_data(
 			'_gcc_redemption',
 			array(
@@ -625,30 +664,30 @@ class Cart {
 	}
 
 	/**
-	 * Resolve a hidden card coupon code back to its card.
+	 * The plugin's redemption fee lines on an order.
 	 *
-	 * @param string $code Coupon code, e.g. "gcc_ABCD…".
-	 * @return \GCC\Card|null
+	 * @param \WC_Order $order Order.
+	 * @return \WC_Order_Item_Fee[]
 	 */
-	protected static function card_for_coupon_code( $code ) {
-		$normalized = Card::normalize_code( substr( $code, strlen( self::COUPON_PREFIX ) ) );
+	public static function order_fee_items( $order ) {
+		$items = array();
 
-		if ( '' === $normalized ) {
-			return null;
+		foreach ( $order->get_items( 'fee' ) as $item ) {
+			if ( self::FEE_META === $item->get_meta( '_gcc_fee' ) ) {
+				$items[] = $item;
+			}
 		}
 
-		$card = Card::find_by_code( $normalized );
-
-		return $card ? $card : null;
+		return $items;
 	}
 
 	/**
 	 * Handle order status changes: expire or restore on cancel/refund.
 	 *
-	 * @param int      $order_id Order id.
-	 * @param string   $from     Previous status.
-	 * @param string   $to       New status.
-	 * @param \WC_Order $order   Order.
+	 * @param int        $order_id Order id.
+	 * @param string     $from     Previous status.
+	 * @param string     $to       New status.
+	 * @param \WC_Order  $order    Order.
 	 */
 	public static function maybe_handle_status( $order_id, $from, $to, $order = null ) {
 		$order = $order ? $order : wc_get_order( $order_id );
@@ -685,8 +724,10 @@ class Cart {
 
 	/**
 	 * Replace the generic "Coupon: gcc_xxx" label on the cart and checkout
-	 * totals with a human-readable gift card / store credit label, so the
-	 * shopper can see their gift card was accepted and how much it covered.
+	 * totals with a human-readable gift card / store credit label.
+	 *
+	 * Kept for backwards compatibility with stores that still have the 1.7.x
+	 * hidden coupons in their carts; the fee line carries its own label.
 	 *
 	 * @param string     $label  Default label.
 	 * @param \WC_Coupon $coupon Coupon object.
@@ -699,11 +740,11 @@ class Cart {
 
 		$code = (string) $coupon->get_code();
 
-		if ( 0 !== strpos( $code, self::COUPON_PREFIX ) ) {
+		if ( 0 !== strpos( $code, self::LEGACY_COUPON_PREFIX ) ) {
 			return $label;
 		}
 
-		if ( self::COUPON_PREFIX . 'credit' === $code ) {
+		if ( self::LEGACY_COUPON_PREFIX . 'credit' === $code ) {
 			return __( 'Store credit', 'giftcard-credit' );
 		}
 
@@ -711,13 +752,13 @@ class Cart {
 	}
 
 	/**
-	 * Clean up the cart/checkout coupon line for our hidden coupons by dropping
-	 * the generic "[Remove]" link — removal is handled by the wallet UI, and
-	 * removing the hidden coupon directly would not refund the card and would
-	 * leave the wallet out of sync.
+	 * Clean up the cart/checkout coupon line for legacy hidden coupons by
+	 * dropping the generic "[Remove]" link — removal is handled by the wallet
+	 * UI, and removing the hidden coupon directly would not refund the card
+	 * and would leave the wallet out of sync.
 	 *
-	 * @param string     $html     Full coupon HTML (amount + remove link).
-	 * @param \WC_Coupon $coupon   Coupon object.
+	 * @param string     $html        Full coupon HTML (amount + remove link).
+	 * @param \WC_Coupon $coupon      Coupon object.
 	 * @param string     $amount_html Discount amount HTML.
 	 * @return string
 	 */
@@ -728,7 +769,7 @@ class Cart {
 
 		$code = (string) $coupon->get_code();
 
-		if ( 0 !== strpos( $code, self::COUPON_PREFIX ) ) {
+		if ( 0 !== strpos( $code, self::LEGACY_COUPON_PREFIX ) ) {
 			return $html;
 		}
 
@@ -785,16 +826,15 @@ class Cart {
 
 		self::sync();
 
-		// A card is only "applied" once its coupon is actually on the cart. When
-		// WooCommerce's "Enable the use of coupon codes" setting is off, apply_coupon()
-		// refuses and the total stays full price — telling the shopper the card was
-		// applied would be a lie, so report the failure instead.
-		if ( ! WC()->cart || ! self::cart_has_gcc_coupons() ) {
+		// A card is only "applied" once the redemption fee is actually on the
+		// cart. Reporting success without it would tell the shopper the card is
+		// on the order while the total stays full price.
+		if ( ! WC()->cart || ! self::cart_has_gcc_fee() ) {
 			Wallet::remove_code( $code );
 
 			wp_send_json_error(
 				array(
-					'message' => __( 'Gift cards could not be applied to this order. Please enable coupon codes in WooCommerce settings, or contact the store.', 'giftcard-credit' ),
+					'message' => __( 'Gift cards could not be applied to this order. Please try again, or contact the store.', 'giftcard-credit' ),
 				)
 			);
 		}
@@ -809,17 +849,17 @@ class Cart {
 	}
 
 	/**
-	 * Whether the cart currently carries any of the plugin's hidden coupons.
+	 * Whether the cart currently carries the plugin's redemption fee.
 	 *
 	 * @return bool
 	 */
-	protected static function cart_has_gcc_coupons() {
+	protected static function cart_has_gcc_fee() {
 		if ( ! WC()->cart ) {
 			return false;
 		}
 
-		foreach ( WC()->cart->get_coupons() as $code => $coupon ) {
-			if ( 0 === strpos( $code, self::COUPON_PREFIX ) ) {
+		foreach ( WC()->cart->get_fees() as $fee ) {
+			if ( self::is_gcc_fee( $fee ) ) {
 				return true;
 			}
 		}
@@ -845,9 +885,7 @@ class Cart {
 				'total'   => WC()->cart ? WC()->cart->get_total( 'edit' ) : '',
 			)
 		);
-	}
-
-	/**
+	}	/**
 	 * AJAX: move a gift card's balance into the shopper's store credit.
 	 *
 	 * Lets a customer consolidate a card they are not ready to spend into the
@@ -923,7 +961,6 @@ class Cart {
 			)
 		);
 	}
-
 	/**
 	 * Enqueue front-end assets.
 	 */

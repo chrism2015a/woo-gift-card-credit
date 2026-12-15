@@ -194,4 +194,24 @@ class Install {
 			self::create_tables();
 		}
 	}
+
+	/**
+	 * IDs of the hidden fixed-cart coupons 1.7.x created.
+	 *
+	 * Redemption has travelled on a single negative cart fee since 1.8.0; the
+	 * coupon posts are deleted on the next WooCommerce load by
+	 * Cart::cleanup_legacy_coupons().
+	 *
+	 * @return int[] Post ids.
+	 */
+	public static function legacy_coupon_ids() {
+		global $wpdb;
+
+		return array_map(
+			'intval',
+			$wpdb->get_col(
+				"SELECT ID FROM {$wpdb->posts} WHERE post_type = 'shop_coupon' AND post_name LIKE 'gcc\_%%' ESCAPE '\\'" // phpcs:ignore WordPress.DB
+			)
+		);
+	}
 }
