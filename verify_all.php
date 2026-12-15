@@ -1768,6 +1768,65 @@ gcc_test( 'Credit-only redemption works without any card', function () {
 	is_money( 55.0, WC()->cart->get_total( 'edit' ), 'remaining total is 55' );
 } );
 
+gcc_test( 'Credit-only order settles through the gateway end to end', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 60;
+	$GLOBALS['gcc_users'][60]    = (object) array( 'user_email' => 'credit-only-checkout@example.com' );
+
+	// A shopper with store credit and no gift cards at all: the whole order is
+	// covered by credit, so the gateway must settle it and drain the balance.
+	Credit::set_balance( 60, 40.0 );
+
+	WC()->cart->goods_total = 40.0;
+
+	Wallet::restore_session();
+	Cart::sync();
+
+	$fee = gcc_cart_fee();
+
+	ok( null !== $fee, 'credit-only fee present' );
+	is_money( 0.0, WC()->cart->get_total( 'edit' ), 'cart total is zero' );
+
+	$order = gcc_order_from_cart( 60 );
+
+	is_money( 40.0, (float) $order->get_meta( '_gcc_credit_amount' ), 'order records the credit amount' );
+	is_money( 0.0, (float) $order->get_meta( '_gcc_card_amount' ), 'no card amount recorded' );
+	is_money( 0.0, $order->get_total(), 'order total is zero' );
+
+	$gateway = new Gateway();
+	$result  = $gateway->process_payment( $order->get_id() );
+
+	is_same( 'success', $result['result'], 'gateway settles the credit-only order' );
+	is_money( 0.0, Credit::get_balance( 60 ), 'credit balance drained' );
+} );
+
+gcc_test( 'Credit-only order is refundable back to the balance', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 61;
+	$GLOBALS['gcc_users'][61]    = (object) array( 'user_email' => 'credit-refund@example.com' );
+
+	Credit::set_balance( 61, 25.0 );
+
+	WC()->cart->goods_total = 25.0;
+
+	Wallet::restore_session();
+	Cart::sync();
+
+	$order = gcc_order_from_cart( 61 );
+
+	$gateway = new Gateway();
+	$gateway->process_payment( $order->get_id() );
+
+	is_money( 0.0, Credit::get_balance( 61 ), 'credit spent' );
+
+	// Cancelling the order must put the credit back, or the shopper loses it.
+	Cart::maybe_handle_status( $order->get_id(), 'processing', 'cancelled', $order );
+
+	is_money( 25.0, Credit::get_balance( 61 ), 'credit restored on cancel' );
+} );
+
 gcc_test( 'Order capture records the fee amounts as order meta', function () {
 	gcc_reset();
 
