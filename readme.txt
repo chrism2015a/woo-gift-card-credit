@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.8.0
+Stable tag: 1.9.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -76,6 +76,10 @@ Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it app
 
 == Changelog ==
 
+= 1.9.0 =
+- Confirmation balance: the thank-you page and order emails now show the remaining balance on each applied gift card, so shoppers can see what is left after the order.
+- New hooks: `woocommerce_email_order_meta` and `woocommerce_order_details_after_order_table` render the card balances via `Cart::confirmation_balance()`.
+- Suite: 79 checks covering credit-only checkout end to end, refund, and confirmation rendering.
 = 1.8.0 =
 Gift cards and store credit now travel through the cart as a single negative fee line instead of hidden fixed-price coupons, so the redemption covers goods *and* shipping/fees in one mechanism.
 

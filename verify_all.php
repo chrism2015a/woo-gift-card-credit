@@ -378,6 +378,14 @@ function wc_get_rounding_precision() {
 	return 2;
 }
 
+function wp_get_order( $order_id ) {
+	if ( $order_id instanceof WC_Order ) {
+		return $order_id;
+	}
+
+	return isset( WC_Order::$store[ $order_id ] ) ? WC_Order::$store[ $order_id ] : false;
+}
+
 function wc_price( $price, $args = array() ) {
 	return '£' . number_format( (float) $price, 2 );
 }
@@ -1636,6 +1644,36 @@ gcc_test( 'Plugin loads and reports version 1.8.0', function () {
 	is_same( '1.8.0', GCC_VERSION, 'GCC_VERSION is 1.8.0' );
 } );
 
+gcc_test( 'Confirmation balance is hooked into the order confirmation', function () {
+	GCC\Cart::init();
+
+	// The hooks must exist so the thank-you page and emails actually render it.
+	$email_hooks = GCC_Fake_Action::$actions['woocommerce_email_order_meta'];
+	$order_hooks = GCC_Fake_Action::$actions['woocommerce_order_details_after_order_table'];
+
+	$found_email = false;
+	$found_order = false;
+
+	foreach ( (array) $email_hooks as $callbacks ) {
+		foreach ( (array) $callbacks as $callback ) {
+			if ( is_array( $callback ) && 'confirmation_balance' === $callback[1] ) {
+				$found_email = true;
+			}
+		}
+	}
+
+	foreach ( (array) $order_hooks as $callbacks ) {
+		foreach ( (array) $callbacks as $callback ) {
+			if ( is_array( $callback ) && 'confirmation_balance' === $callback[1] ) {
+				$found_order = true;
+			}
+		}
+	}
+
+	ok( $found_email, 'email hook registered' );
+	ok( $found_order, 'order details hook registered' );
+} );
+
 gcc_test( 'Applying a card adds one negative fee, never a coupon', function () {
 	gcc_reset();
 
@@ -1825,6 +1863,60 @@ gcc_test( 'Credit-only order is refundable back to the balance', function () {
 	Cart::maybe_handle_status( $order->get_id(), 'processing', 'cancelled', $order );
 
 	is_money( 25.0, Credit::get_balance( 61 ), 'credit restored on cancel' );
+} );
+
+gcc_test( 'Confirmation shows the remaining balance on each applied card', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 62;
+	$GLOBALS['gcc_users'][62]    = (object) array( 'user_email' => 'confirm@example.com' );
+
+	// A £100 card on a £60 order: £40 is banked as store credit, so the
+	// confirmation must show £0 left on the card (drained) — the remainder
+	// lives on the account, not the card.
+	$card = gcc_make_card( 100.0, array( 'user_id' => 62 ) );
+
+	WC()->cart->goods_total = 60.0;
+
+	gcc_apply_and_sync( $card->code );
+
+	$order = gcc_order_from_cart( 62 );
+
+	$gateway = new Gateway();
+	$gateway->process_payment( $order->get_id() );
+
+	ob_start();
+	Cart::confirmation_balance( $order );
+	$html = ob_get_clean();
+
+	ok( false !== strpos( $html, 'Gift card balances' ), 'confirmation section present' );
+	ok( false !== strpos( $html, $card->code ), 'card code shown' );
+	ok( false !== strpos( $html, '£0.00 remaining' ), 'drained card shows zero remaining' );
+} );
+
+gcc_test( 'Confirmation renders nothing for orders without a card redemption', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 63;
+	$GLOBALS['gcc_users'][63]    = (object) array( 'user_email' => 'nocard@example.com' );
+
+	Credit::set_balance( 63, 10.0 );
+
+	WC()->cart->goods_total = 50.0;
+
+	Wallet::restore_session();
+	Cart::sync();
+
+	$order = gcc_order_from_cart( 63 );
+
+	$gateway = new Gateway();
+	$gateway->process_payment( $order->get_id() );
+
+	ob_start();
+	Cart::confirmation_balance( $order );
+	$html = ob_get_clean();
+
+	is_same( '', $html, 'credit-only order shows no card balance section' );
 } );
 
 gcc_test( 'Order capture records the fee amounts as order meta', function () {

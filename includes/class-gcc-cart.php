@@ -66,6 +66,12 @@ class Cart {	/**
 		add_action( 'wp_enqueue_scripts', array( __CLASS__, 'assets' ) );
 		add_action( 'woocommerce_before_checkout_form', array( __CLASS__, 'checkout_notice' ) );
 
+		// The confirmation (thank-you page and order emails): show what each applied
+		// card still holds after the order took its share, so the shopper can see the
+		// balance left on the card rather than guessing.
+		add_action( 'woocommerce_email_order_meta', array( __CLASS__, 'confirmation_balance' ), 10, 2 );
+		add_action( 'woocommerce_order_details_after_order_table', array( __CLASS__, 'confirmation_balance' ) );
+
 		// Accept a gift card code from the URL (?code=GC-XXXX-…) on cart and checkout.
 		add_filter( 'query_args', array( __CLASS__, 'allow_code_query_arg' ), 20 );
 		add_action( 'template_redirect', array( __CLASS__, 'maybe_autoload_code' ), 1 );
@@ -804,6 +810,64 @@ class Cart {	/**
 		}
 
 		return $totals;
+	}
+
+	/**
+	 * Show the remaining balance of each applied card on the confirmation.
+	 *
+	 * Runs on the thank-you page and inside order emails (woocommerce_email_order_meta).
+	 * The redemption meta records what each card was spent on, so the leftover is
+	 * read from the card itself — after settlement the card holds whatever the
+	 * order did not need, which is either zero (card drained) or the remainder
+	 * that was banked as store credit.
+	 *
+	 * @param \WC_Order|object|null $order Order being displayed.
+	 */
+	public static function confirmation_balance( $order ) {
+		if ( ! $order instanceof \WC_Order ) {
+			$order = wc_get_order( $order );
+		}
+
+		if ( ! $order ) {
+			return;
+		}
+
+		$meta = $order->get_meta( '_gcc_redemption', true );
+
+		if ( ! is_array( $meta ) || empty( $meta['cards'] ) ) {
+			return;
+		}
+
+		$lines = array();
+
+		foreach ( $meta['cards'] as $entry ) {
+			$card = Card::get( (int) $entry['card_id'] );
+
+			if ( ! $card ) {
+				continue;
+			}
+
+			$remaining = (float) $card->balance;
+
+			/* translators: 1: gift card code, 2: remaining balance */
+			$lines[] = sprintf(
+				__( 'Gift card %1$s: %2$s remaining', 'giftcard-credit' ),
+				$card->code,
+				wp_kses_post( wc_price( $remaining ) )
+			);
+		}
+
+		if ( ! $lines ) {
+			return;
+		}
+
+		echo '<section class="gcc-confirmation-balance"><h2>' . esc_html__( 'Gift card balances', 'giftcard-credit' ) . '</h2><ul>';
+
+		foreach ( $lines as $line ) {
+			echo '<li>' . wp_kses_post( $line ) . '</li>';
+		}
+
+		echo '</ul></section>';
 	}
 
 	/**
