@@ -1638,10 +1638,10 @@ function gcc_order_from_cart( $user_id = 0 ) {
 // Tests.
 // ---------------------------------------------------------------------------
 
-gcc_test( 'Plugin loads and reports version 1.9.0', function () {
+gcc_test( 'Plugin loads and reports version 1.9.1', function () {
 	ok( class_exists( 'GCC\Cart' ), 'Cart class autoloads' );
 	ok( class_exists( 'GCC\Gateways\Gateway' ), 'Gateway class autoloads' );
-	is_same( '1.9.0', GCC_VERSION, 'GCC_VERSION is 1.9.0' );
+	is_same( '1.9.1', GCC_VERSION, 'GCC_VERSION is 1.9.1' );
 } );
 
 gcc_test( 'Confirmation balance is hooked into the order confirmation', function () {
@@ -1871,9 +1871,8 @@ gcc_test( 'Confirmation shows the remaining balance on each applied card', funct
 	$GLOBALS['gcc_current_user'] = 62;
 	$GLOBALS['gcc_users'][62]    = (object) array( 'user_email' => 'confirm@example.com' );
 
-	// A £100 card on a £60 order: £40 is banked as store credit, so the
-	// confirmation must show £0 left on the card (drained) — the remainder
-	// lives on the account, not the card.
+	// A £100 card on a £60 order: £60 is spent and £40 stays on the card, so
+	// the confirmation must show £40.00 remaining.
 	$card = gcc_make_card( 100.0, array( 'user_id' => 62 ) );
 
 	WC()->cart->goods_total = 60.0;
@@ -1891,7 +1890,7 @@ gcc_test( 'Confirmation shows the remaining balance on each applied card', funct
 
 	ok( false !== strpos( $html, 'Gift card balances' ), 'confirmation section present' );
 	ok( false !== strpos( $html, $card->code ), 'card code shown' );
-	ok( false !== strpos( $html, '£0.00 remaining' ), 'drained card shows zero remaining' );
+	ok( false !== strpos( $html, '£40.00 remaining' ), 'card shows its remaining balance' );
 } );
 
 gcc_test( 'Confirmation renders nothing for orders without a card redemption', function () {
@@ -1945,15 +1944,15 @@ gcc_test( 'Order capture records the fee amounts as order meta', function () {
 	is_money( 20.0, $meta['credit'], 'redemption meta credit' );
 } );
 
-gcc_test( 'Gateway settles a fully covered order and keeps the remainder', function () {
+gcc_test( 'Gateway settles a partially used card and keeps the remainder on it', function () {
 	gcc_reset();
 
 	$GLOBALS['gcc_current_user'] = 10;
 	$GLOBALS['gcc_users'][10]    = (object) array( 'user_email' => 'settle@example.com' );
 
-	$card = gcc_make_card( 100.0, array( 'user_id' => 10 ) );
+	$card = gcc_make_card( 50.0, array( 'user_id' => 10 ) );
 
-	WC()->cart->goods_total = 60.0;
+	WC()->cart->goods_total = 3.80;
 
 	gcc_apply_and_sync( $card->code );
 
@@ -1966,11 +1965,43 @@ gcc_test( 'Gateway settles a fully covered order and keeps the remainder', funct
 
 	$fresh = Card::get( $card->id );
 
-	is_money( 0.0, $fresh->balance, 'card drained' );
-	is_same( 'redeemed', $fresh->status, 'card marked redeemed' );
+	is_money( 46.20, $fresh->balance, 'only the spent share left the card' );
+	is_same( 'active', $fresh->status, 'card stays active with remaining balance' );
 
-	is_money( 40.0, Credit::get_balance( 10 ), 'remainder moved to store credit' );
-	is_money( 40.0, (float) $order->get_meta( '_gcc_leftover' ), 'order records the leftover' );
+	is_money( 0.0, Credit::get_balance( 10 ), 'unspent balance is not moved to store credit' );
+	is_money( 3.80, (float) $order->get_meta( '_gcc_card_amount' ), 'order records only the spent amount' );
+	is_money( 0.0, (float) $order->get_meta( '_gcc_leftover' ), 'no leftover is banked' );
+
+	// The shopper can use the card again: the reported bug was the card being
+	// marked fully used after a single small purchase.
+	ok( $fresh->is_redeemable(), 'card is still redeemable' );
+	is_same( '', $fresh->get_unusable_reason(), 'no unusable reason on the card' );
+} );
+
+gcc_test( 'Gateway settles a partially used order and keeps the remainder', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 14;
+	$GLOBALS['gcc_users'][14]    = (object) array( 'user_email' => 'settle-full@example.com' );
+
+	$card = gcc_make_card( 100.0, array( 'user_id' => 14 ) );
+
+	WC()->cart->goods_total = 60.0;
+
+	gcc_apply_and_sync( $card->code );
+
+	$order = gcc_order_from_cart( 14 );
+
+	$gateway = new Gateway();
+	$result  = $gateway->process_payment( $order->get_id() );
+
+	is_same( 'success', $result['result'], 'gateway settles the order' );
+
+	$fresh = Card::get( $card->id );
+
+	is_money( 40.0, $fresh->balance, 'only the order share left the card' );
+	is_same( 'active', $fresh->status, 'card stays active with remaining balance' );
+	is_money( 60.0, (float) $order->get_meta( '_gcc_card_amount' ), 'order records the spent amount' );
 } );
 
 gcc_test( 'Gateway rejects an amount above the recorded fee', function () {
@@ -2015,18 +2046,18 @@ gcc_test( 'Refund restores card and credit', function () {
 	$gateway = new Gateway();
 	$gateway->process_payment( $order->get_id() );
 
-	is_money( 40.0, Credit::get_balance( 12 ), 'remainder banked before refund' );
+	is_money( 40.0, Card::get( $card->id )->balance, 'unspent balance stays on the card' );
 
 	Cart::maybe_handle_status( $order->get_id(), 'processing', 'cancelled', $order );
 
 	$fresh = Card::get( $card->id );
 
-	is_money( 100.0, $fresh->balance, 'card balance restored' );
-	is_same( 'active', $fresh->status, 'card active again' );
-	is_money( 0.0, Credit::get_balance( 12 ), 'banked leftover reversed' );
+	is_money( 100.0, $fresh->balance, 'spent share restored to the card' );
+	is_same( 'active', $fresh->status, 'card active' );
+	is_money( 0.0, Credit::get_balance( 12 ), 'no store credit involved' );
 } );
 
-gcc_test( 'Ledger records issue, redeem, credit movement and refund', function () {
+gcc_test( 'Ledger records issue, redeem and a manual credit grant', function () {
 	gcc_reset();
 
 	$GLOBALS['gcc_current_user'] = 13;
@@ -2059,6 +2090,10 @@ gcc_test( 'Ledger records issue, redeem, credit movement and refund', function (
 
 	ok( in_array( 'issued', $types, true ), 'ledger has the issue entry' );
 	ok( in_array( 'redeemed', $types, true ), 'ledger has the redemption entry' );
+
+	// Settling an order no longer banks anything as store credit; the explicit
+	// move-to-credit path (admin grant or the shopper's own move) does.
+	Credit::add( 13, 5.0, array( 'type' => 'credit_granted', 'notes' => 'Admin grant' ) );
 
 	$user_entries = Ledger::query( array( 'user_id' => 13, 'per_page' => -1 ) );
 	$user_types   = wp_list_pluck( $user_entries, 'type' );

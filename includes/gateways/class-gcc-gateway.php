@@ -264,12 +264,17 @@ class Gateway extends \WC_Payment_Gateway {
 			)
 		);
 
-		if ( ! empty( $settlement['leftover'] ) ) {
+		foreach ( $settlement['cards'] as $entry ) {
+			if ( empty( $entry['remaining'] ) || $entry['remaining'] <= 0 ) {
+				continue;
+			}
+
 			$order->add_order_note(
 				sprintf(
-					/* translators: %s: leftover amount */
-					__( 'Unused gift card balance of %s was kept as store credit on the customer account.', 'giftcard-credit' ),
-					wp_strip_all_tags( wc_price( $settlement['leftover'] ) )
+					/* translators: 1: card code, 2: remaining balance */
+					__( 'Gift card %1$s keeps a remaining balance of %2$s for the customer\u0027s next purchase.', 'giftcard-credit' ),
+					sanitize_text_field( $entry['code'] ),
+					wp_strip_all_tags( wc_price( $entry['remaining'] ) )
 				)
 			);
 		}

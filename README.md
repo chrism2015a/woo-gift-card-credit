@@ -1,6 +1,6 @@
 # Gift Card & Store Credit for WooCommerce
 
-Sells gift cards, redeems them at checkout, and **keeps any unused balance as store credit on the customer's account** instead of losing it or forcing a second payment method.
+Sells gift cards and redeems them at WooCommerce checkout, taking only the amount the order actually spends and **keeping the rest of the balance on the card** for the next purchase. Shoppers can also move a card's balance to store credit on their account.
 
 Requires WordPress 6.4+ and WooCommerce 7.0+. Tested against WooCommerce 11.3.
 
@@ -10,9 +10,9 @@ Requires WordPress 6.4+ and WooCommerce 7.0+. Tested against WooCommerce 11.3.
 
 **Redeeming** — a shopper enters a code at checkout (or picks from cards already on their account). The value is applied as a discount. Cards can be part-spent, combined up to a configurable limit, and stacked with store credit.
 
-**The balance stays on the account** — this is the core behaviour. If a $100 card pays for a $60 order, the card drops to $40 and the remaining $40 is written to the customer's store credit balance, ready for their next order. The card is not voided and the money is not stranded.
+**The balance stays on the card** — this is the core behaviour. If a $100 card pays for a $60 order, the card drops to $40 and stays active for the shopper's next order. Only the amount the order actually spent leaves the card. Shoppers who prefer one balance can explicitly move a card's remainder into store credit from their account ("Move to store credit"); nothing is converted automatically.
 
-**Refunds reverse cleanly** — cancelling or refunding an order puts the spent amount back on the card and reverses any credit that was banked from it.
+**Refunds reverse cleanly** — cancelling or refunding an order puts the spent amount back on the card.
 
 ## Registered as a WooCommerce payment method
 

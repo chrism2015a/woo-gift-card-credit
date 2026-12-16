@@ -816,10 +816,10 @@ class Cart {	/**
 	 * Show the remaining balance of each applied card on the confirmation.
 	 *
 	 * Runs on the thank-you page and inside order emails (woocommerce_email_order_meta).
-	 * The redemption meta records what each card was spent on, so the leftover is
-	 * read from the card itself — after settlement the card holds whatever the
-	 * order did not need, which is either zero (card drained) or the remainder
-	 * that was banked as store credit.
+	 * The redemption meta records what each card was spent on, so the remaining
+	 * balance is read from the card itself — after settlement the card holds
+	 * whatever the order did not need, which stays on the card for the next
+	 * purchase.
 	 *
 	 * @param \WC_Order|object|null $order Order being displayed.
 	 */

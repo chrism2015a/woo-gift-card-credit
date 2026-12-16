@@ -4,15 +4,15 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.9.0
+Stable tag: 1.9.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Sell gift cards, redeem them at WooCommerce checkout, and keep any unused balance as store credit on the customer's account.
+Sell gift cards and redeem them at WooCommerce checkout, taking only what the order spends and keeping the rest of the balance on the card. Shoppers can also move a card's balance to store credit.
 
 == Description ==
 
-Gift Card & Store Credit lets you sell gift cards and lets customers spend them at checkout. When a gift card covers more than an order, the remainder is not lost: it stays on the customer's account as store credit, available on their next purchase.
+Gift Card & Store Credit lets you sell gift cards and lets customers spend them at checkout. Only the amount an order actually spends leaves the card; the rest of the balance stays on the card, available on their next purchase. Customers who prefer a single balance can move a card's balance into store credit on their account.
 
 = Features =
 
@@ -23,7 +23,8 @@ Gift Card & Store Credit lets you sell gift cards and lets customers spend them 
 * "Apply this card" links: redeem a card straight from the URL (`?code=GC-…`) on the cart, checkout or order-pay page
 * Part-spend a card and combine several cards on one order
 * Pay with a card as a payment method, even when it covers the whole order
-* Unused balance automatically becomes spendable store credit
+* Only the order's share is spent; the rest of the balance stays on the card
+* Shoppers can move a card's balance to store credit from their account
 * Store credit can also be granted or adjusted manually by an admin
 * Full refund support that reverses cards and credit correctly
 * Append-only ledger recording every balance movement
@@ -48,7 +49,7 @@ Gift Card & Store Credit lets you sell gift cards and lets customers spend them 
 
 = What happens to the leftover balance on a partially used card? =
 
-It moves to the customer's store credit balance, which they can spend on any future order. The card record keeps its history.
+It stays on the card, ready for the shopper's next purchase. If they prefer a single balance, they can move the card's balance to store credit from their account ("Move to store credit").
 
 = Can customers use store credit without an account? =
 
@@ -76,6 +77,11 @@ Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it app
 
 == Changelog ==
 
+= 1.9.1 =
+- Fix: gateway settlement no longer drains a card's whole balance when the order only spent part of it. A £50 card used on a £3.80 order now settles £3.80 and keeps £46.20 on the card, so the card stays active for the next purchase.
+- Settlement takes each card's recorded spend from the order's `_gcc_redemption` capture meta (`Wallet::settle()` + new `captured_card_spend()` helper), clamped to the card's balance; previously it consumed the full balance.
+- No store credit is created automatically at settlement any more. Shoppers who prefer a single balance can still move a card's balance to store credit from their account.
+- Suite: 86 checks, including a regression test for the partially-used-card settlement.
 = 1.9.0 =
 - Confirmation balance: the thank-you page and order emails now show the remaining balance on each applied gift card, so shoppers can see what is left after the order.
 - New hooks: `woocommerce_email_order_meta` and `woocommerce_order_details_after_order_table` render the card balances via `Cart::confirmation_balance()`.

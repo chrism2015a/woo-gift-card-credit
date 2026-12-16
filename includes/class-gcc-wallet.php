@@ -72,9 +72,9 @@ class Wallet {
 		}
 
 		// Cards already committed to the current cart are being spent on this
-		// very order, so they must not also appear as spendable balance. Their
-		// full balance is committed, not just the part the order total happens
-		// to need — the remainder returns as store credit after the order.
+		// very order, so they must not also appear as spendable balance. Only
+		// the order's share is actually taken at settlement; the rest returns
+		// to the card once the order is paid.
 		$pending = 0.0;
 
 		foreach ( self::$applied as $card ) {
@@ -401,8 +401,37 @@ class Wallet {
 	}
 
 	/**
-	 * Commit the redemption for a paid order: drain cards and move leftovers
-	 * into store credit.
+	 * How much one card should contribute at settle time.
+	 *
+	 * Prefers the capture entry recorded for this card; otherwise spreads the
+	 * recorded card total across the cards the capture never mentioned, so the
+	 * order never charges more than the fee it carries.
+	 *
+	 * @param array $cards       Capture entries from _gcc_redemption.
+	 * @param int   $card_id     Card id being settled.
+	 * @param float $card_amount Total recorded for cards on the order.
+	 * @return float
+	 */
+	protected static function captured_card_spend( array $cards, $card_id, $card_amount ) {
+		$remaining = round( max( 0.0, (float) $card_amount ), wc_get_rounding_precision() );
+
+		foreach ( $cards as $entry ) {
+			if ( (int) ( isset( $entry['card_id'] ) ? $entry['card_id'] : 0 ) === (int) $card_id ) {
+				return round( min( (float) ( isset( $entry['spent'] ) ? $entry['spent'] : 0 ), $remaining ), wc_get_rounding_precision() );
+			}
+		}
+
+		// The capture never mentioned this card (a fee line without a kind
+		// breakdown): the whole recorded card total still belongs to it, capped
+		// at whatever card total is left to settle. The caller clamps to the
+		// card's own balance.
+		return $remaining;
+	}
+
+	/**
+	 * Commit the redemption for a paid order: take the spent share from each
+	 * applied card. Anything beyond the spend stays on the card; it becomes
+	 * store credit only when the shopper explicitly moves it.
 	 *
 	 * @param \WC_Order $order        Order being processed.
 	 * @param float     $card_amount  Total taken from gift cards.
@@ -418,7 +447,18 @@ class Wallet {
 
 		$user_id = (int) $order->get_user_id();
 
-		// Cards applied at cart time are drained here.
+		// What capture_redemption() earmarked for cards on this order. Settle must
+		// consume the fee's share, never the card's whole balance: draining more
+		// than the order actually spent destroys the shopper's remaining balance
+		// (e.g. a £50 card used for £3.80 of goods used to be drained to zero).
+		$capture = $order->get_meta( '_gcc_redemption', true );
+
+		if ( ! is_array( $capture ) || ! isset( $capture['cards'] ) || ! is_array( $capture['cards'] ) ) {
+			$capture = null;
+		}
+
+		// Cards applied at cart time are charged here — only the amount the
+		// order actually spent, never more than the card holds.
 		foreach ( self::$applied as $card ) {
 			$fresh = Card::get( $card->id );
 
@@ -426,24 +466,20 @@ class Wallet {
 				continue;
 			}
 
-			// The redemption fee on the cart carried the whole card amount, so the
-			// order total already reflects the full card. Settle consumes the
-			// card's entire balance — whatever the fee intended plus any remainder
-			// the shopper never spent — and banks the remainder as store credit
-			// below. Draining only the fee's share would leave the rest of the
-			// card's value unaccounted for on the order.
-			$spend = round( max( 0.0, $fresh->balance ), wc_get_rounding_precision() );
+			// How much of this card the order actually spent: the capture entry for
+			// the card, or — when the capture never broke the fee down by card —
+			// the card's share of the total card amount. Never more than the card
+			// holds.
+			$card_spend = $capture ? self::captured_card_spend( $capture['cards'], $fresh->id, $card_amount ) : round( max( 0.0, $card_amount ), wc_get_rounding_precision() );
+			$card_spend = round( min( $card_spend, max( 0.0, $fresh->balance ) ), wc_get_rounding_precision() );
 
-			if ( $spend <= 0 ) {
+			if ( $card_spend <= 0 ) {
 				continue;
 			}
 
-			// The fee only earmarked part of the card; anything beyond that is the
-			// shopper's unspent remainder, which becomes store credit.
-			$leftover = round( max( 0.0, $spend - max( 0.0, $card_amount ) ), wc_get_rounding_precision() );
-
-			$remaining_after = round( $fresh->balance - $spend, wc_get_rounding_precision() );
-			$card_amount     = round( max( 0.0, $card_amount - $spend ), wc_get_rounding_precision() );
+			$spend           = $card_spend;
+			$remaining_after = round( $fresh->balance - $card_spend, wc_get_rounding_precision() );
+			$card_amount     = round( max( 0.0, $card_amount - $card_spend ), wc_get_rounding_precision() );
 
 			// Make sure the remainder lands on the right account.
 			if ( ! $fresh->user_id && $user_id ) {
@@ -468,34 +504,13 @@ class Wallet {
 					'card_id'       => $fresh->id,
 					'user_id'       => (int) $fresh->user_id,
 					'type'          => 'redeemed',
-					'amount'        => -max( 0.0, $spend - $leftover ),
+					'amount'        => -$spend,
 					'balance_after' => $remaining_after,
 					'order_id'      => $order->get_id(),
 					'reference'     => $fresh->code,
 					'notes'         => __( 'Redeemed at checkout', 'giftcard-credit' ),
 				)
 			);
-
-			// The card is drained in full; whatever the fee did not spend becomes
-			// spendable account credit.
-			if ( $leftover > 0 && $fresh->user_id && Settings::is( 'credit_enabled' ) ) {
-				$moved = Credit::add(
-					(int) $fresh->user_id,
-					$leftover,
-					array(
-						'type'      => 'credit_granted',
-						'order_id'  => $order->get_id(),
-						'reference' => $fresh->code,
-						'notes'     => sprintf(
-							/* translators: %s: gift card code */
-							__( 'Remainder of gift card %s moved to store credit', 'giftcard-credit' ),
-							$fresh->code
-						),
-					)
-				);
-
-				$result['leftover'] += $leftover;
-			}
 
 			$result['cards'][] = array(
 				'card_id'     => $fresh->id,
