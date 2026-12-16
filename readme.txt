@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.10.0
+Stable tag: 1.10.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,9 @@ Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it app
 
 == Changelog ==
 
+= 1.10.1 =
+- Fix: the payment-completion order note carried a literal `\u0027` escape instead of an apostrophe; it now reads correctly.
+- Harden the remaining-balance guard in the gateway note loop against a missing `remaining` key.
 = 1.10.0 =
 - New: the checkout page now shows the balance due after the gift cards and store credit have been deducted — how much was applied and what is still left to pay (or £0.00 when the order is fully covered).
 - New public helpers `Cart::balance_due()`, `Cart::card_use()`, `Cart::credit_use()` and the `Cart::balance_due_notice()` renderer, hooked into the checkout notice area with a dedicated `gcc-checkout-due` style.
