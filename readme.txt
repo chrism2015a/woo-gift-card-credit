@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.10.2
+Stable tag: 1.10.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,9 @@ Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it app
 
 == Changelog ==
 
+= 1.10.3 =
+- **Fixed a misleading "applied" notice on URL redemptions.** A `?code=GC-…` link could be accepted by the wallet while the order stayed untouched (e.g. when the cart total is zero at sync time, such as buying a gift card itself), yet checkout still said *"Gift card … applied to your order."* while the total remained full price. `Cart::load_code_from_request()` now verifies the redemption fee actually landed on the cart — mirroring the existing AJAX guard — and otherwise drops the code and reports that the card could not be applied.
+- **Tests:** added a regression test asserting a URL redemption that cannot land a fee reports an error, leaves no fee on the cart, and does not silently keep the card in the wallet. Suite: 100 passed / 0 failed.
 = 1.10.2 =
 - Fix: fatal error on checkout when a third-party plugin replaces cart fee items with plain objects — `is_gcc_fee()` now reads the fee meta defensively (`method_exists` check) instead of assuming `get_meta()` exists, so checkout no longer dies with "Call to undefined method stdClass::get_meta()".
 - Test: new regression test swaps the redemption fee for a `stdClass` and verifies the balance-due line still renders.

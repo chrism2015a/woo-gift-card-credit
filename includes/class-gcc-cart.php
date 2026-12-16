@@ -143,13 +143,34 @@ class Cart {	/**
 			return $applied;
 		}
 
+		self::sync();
+
+		// Only report success once the redemption fee is actually on the cart. A URL
+		// redemption can be accepted by the wallet and still leave the order untouched —
+		// when the cart total is zero at sync time (the shopper is buying a gift card
+		// itself, or the cart has not been populated yet) the sync adds no fee. Saying
+		// "applied" then would tell the shopper the card is on the order while the total
+		// stays full price, so drop the code and explain instead. This mirrors the AJAX
+		// guard in ajax_redeem().
+		if ( ! WC()->cart || ! self::cart_has_gcc_fee() ) {
+			Wallet::remove_code( $raw );
+
+			self::$url_result = array(
+				'kind'    => 'error',
+				'message' => __( 'That gift card could not be applied to this order. Please try again, or contact the store.', 'giftcard-credit' ),
+			);
+
+			return new \WP_Error(
+				'gcc_not_applied',
+				self::$url_result['message']
+			);
+		}
+
 		self::$url_result = array(
 			'kind'    => 'success',
 			/* translators: %s: gift card code */
 			'message' => sprintf( __( 'Gift card %s applied to your order.', 'giftcard-credit' ), $raw ),
 		);
-
-		self::sync();
 
 		return true;
 	}

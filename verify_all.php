@@ -2152,6 +2152,21 @@ gcc_test( 'URL redemption (?code=) applies the card through the wallet', functio
 	is_money( -35.0, $fee->amount, 'fee carries the card' );
 } );
 
+gcc_test( 'URL redemption (?code=) refuses when the card cannot land a fee', function () {
+	gcc_reset();
+
+	$card = gcc_make_card( 50.0 );
+
+	// An empty cart has nothing to redeem against, so the sync adds no fee.
+	WC()->cart->goods_total = 0.0;
+
+	$result = Cart::load_code_from_request( $card->code );
+
+	ok( is_wp_error( $result ), 'URL redemption reports an error when nothing is applied' );
+	ok( null === gcc_cart_fee(), 'no redemption fee is left on the cart' );
+	ok( ! Wallet::is_applied( $card ), 'the card is dropped from the wallet, not silently kept' );
+} );
+
 gcc_test( 'AJAX redeem reports success only when the fee is on the cart', function () {
 	gcc_reset();
 
