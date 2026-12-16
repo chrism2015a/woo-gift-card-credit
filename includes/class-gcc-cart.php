@@ -1085,6 +1085,7 @@ class Cart {	/**
 	 */
 	public static function checkout_notice() {
 		self::url_result_notice();
+		self::balance_due_notice();
 
 		$cards = Wallet::shopper_cards();
 		$credit = Credit::get_balance( get_current_user_id() );
@@ -1153,6 +1154,74 @@ class Cart {	/**
 				'submit'   => __( 'Apply', 'giftcard-credit' ),
 				'redirect' => '',
 			)
+		);
+	}
+
+	/**
+	 * Value of gift cards applied to the cart in the current sync pass.
+	 *
+	 * @return float
+	 */
+	public static function card_use() {
+		return round( self::$card_use, wc_get_rounding_precision() );
+	}
+
+	/**
+	 * Value of store credit applied to the cart in the current sync pass.
+	 *
+	 * @return float
+	 */
+	public static function credit_use() {
+		return round( self::$credit_use, wc_get_rounding_precision() );
+	}
+
+	/**
+	 * Amount still owed after the gift cards and store credit on the cart have
+	 * been applied. The cart total already carries the negative redemption fee,
+	 * so this is simply the cart total, floored at zero.
+	 *
+	 * @return float
+	 */
+	public static function balance_due() {
+		if ( ! WC()->cart ) {
+			return 0.0;
+		}
+
+		return round( max( 0.0, (float) WC()->cart->get_total( 'edit' ) ), wc_get_rounding_precision() );
+	}
+
+	/**
+	 * Show the balance still due at the top of checkout once the gift cards and
+	 * store credit have been deducted from the order.
+	 *
+	 * Only rendered while a redemption is actually on the cart; with no fee the
+	 * cart total is already the balance due and there is nothing extra to say.
+	 */
+	public static function balance_due_notice() {
+		if ( ! WC()->cart || ! self::cart_fee_total() ) {
+			return;
+		}
+
+		$due = self::balance_due();
+		$used = round( abs( self::cart_fee_total() ), wc_get_rounding_precision() );
+
+		if ( $used <= 0 ) {
+			return;
+		}
+
+		$message = sprintf(
+			/* translators: %s: amount applied from gift cards and store credit */
+			__( '%s applied from your gift cards and store credit.', 'giftcard-credit' ),
+			'<strong>' . wc_price( $used ) . '</strong>'
+		) . ' ' . sprintf(
+			/* translators: %s: amount still due */
+			__( 'Balance due: %s.', 'giftcard-credit' ),
+			'<strong>' . wc_price( $due ) . '</strong>'
+		);
+
+		printf(
+			'<p class="gcc-checkout-balance gcc-checkout-due" role="status">%s</p>',
+			wp_kses_post( $message )
 		);
 	}
 }

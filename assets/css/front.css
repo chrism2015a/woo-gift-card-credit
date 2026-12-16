@@ -8,6 +8,12 @@
 	border-radius: 3px;
 }
 
+.gcc-checkout-due {
+	border-left-color: #46a56e;
+	background: #f2f9f4;
+	font-weight: 600;
+}
+
 .gcc-balance-label {
 	display: block;
 	font-size: 0.85em;

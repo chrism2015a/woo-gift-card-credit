@@ -1638,10 +1638,10 @@ function gcc_order_from_cart( $user_id = 0 ) {
 // Tests.
 // ---------------------------------------------------------------------------
 
-gcc_test( 'Plugin loads and reports version 1.9.1', function () {
+gcc_test( 'Plugin loads and reports version 1.10.0', function () {
 	ok( class_exists( 'GCC\Cart' ), 'Cart class autoloads' );
 	ok( class_exists( 'GCC\Gateways\Gateway' ), 'Gateway class autoloads' );
-	is_same( '1.9.1', GCC_VERSION, 'GCC_VERSION is 1.9.1' );
+	is_same( '1.10.0', GCC_VERSION, 'GCC_VERSION is 1.10.0' );
 } );
 
 gcc_test( 'Confirmation balance is hooked into the order confirmation', function () {
@@ -2261,6 +2261,65 @@ gcc_test( 'Move to credit drains the card into the balance', function () {
 	$fresh = Card::get( $card->id );
 
 	is_money( 0.0, $fresh->balance, 'card drained' );
+} );
+
+gcc_test( 'Checkout shows the balance due after the gift card is deducted', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 26;
+	$GLOBALS['gcc_users'][26]    = (object) array( 'user_email' => 'due@example.com' );
+
+	$card = gcc_make_card( 50.0, array( 'user_id' => 26 ) );
+
+	WC()->cart->goods_total = 53.80;
+
+	gcc_apply_and_sync( $card->code );
+
+	is_money( 50.0, Cart::card_use(), 'card applied in full' );
+	is_money( 3.80, Cart::balance_due(), 'balance due is the remaining amount' );
+
+	ob_start();
+	Cart::balance_due_notice();
+	$html = ob_get_clean();
+
+	ok( false !== strpos( $html, 'gcc-checkout-due' ), 'notice is rendered' );
+	ok( false !== strpos( $html, '£50.00' ), 'notice shows the applied amount' );
+	ok( false !== strpos( $html, '£3.80' ), 'notice shows the balance due' );
+	ok( false !== strpos( $html, 'Balance due' ), 'notice labels the balance due' );
+} );
+
+gcc_test( 'Checkout balance due is zero when the card covers the order', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 27;
+	$GLOBALS['gcc_users'][27]    = (object) array( 'user_email' => 'covered@example.com' );
+
+	$card = gcc_make_card( 50.0, array( 'user_id' => 27 ) );
+
+	WC()->cart->goods_total = 3.80;
+
+	gcc_apply_and_sync( $card->code );
+
+	is_money( 0.0, Cart::balance_due(), 'nothing left due' );
+
+	ob_start();
+	Cart::balance_due_notice();
+	$html = ob_get_clean();
+
+	ok( false !== strpos( $html, '£0.00' ), 'notice shows the zero balance due' );
+} );
+
+gcc_test( 'No balance-due notice without a redemption on the cart', function () {
+	gcc_reset();
+
+	WC()->cart->goods_total = 42.0;
+	gcc_recalc();
+
+	ob_start();
+	Cart::balance_due_notice();
+	$html = ob_get_clean();
+
+	ok( '' === trim( $html ), 'nothing rendered when no card is applied' );
 } );
 
 // ---------------------------------------------------------------------------

@@ -12,6 +12,8 @@ Requires WordPress 6.4+ and WooCommerce 7.0+. Tested against WooCommerce 11.3.
 
 **The balance stays on the card** — this is the core behaviour. If a $100 card pays for a $60 order, the card drops to $40 and stays active for the shopper's next order. Only the amount the order actually spent leaves the card. Shoppers who prefer one balance can explicitly move a card's remainder into store credit from their account ("Move to store credit"); nothing is converted automatically.
 
+**Checkout shows the balance due** — once the cards and store credit on the order are applied, checkout shows how much was applied and the balance still due, so shoppers know exactly what is left to pay by another method (or that nothing is).
+
 **Refunds reverse cleanly** — cancelling or refunding an order puts the spent amount back on the card.
 
 ## Registered as a WooCommerce payment method

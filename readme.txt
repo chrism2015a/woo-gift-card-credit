@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.9.1
+Stable tag: 1.10.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -12,7 +12,7 @@ Sell gift cards and redeem them at WooCommerce checkout, taking only what the or
 
 == Description ==
 
-Gift Card & Store Credit lets you sell gift cards and lets customers spend them at checkout. Only the amount an order actually spends leaves the card; the rest of the balance stays on the card, available on their next purchase. Customers who prefer a single balance can move a card's balance into store credit on their account.
+Gift Card & Store Credit lets you sell gift cards and lets customers spend them at checkout. Only the amount an order actually spends leaves the card; the rest of the balance stays on the card, available on their next purchase. Checkout shows the balance still due after the gift cards and store credit have been applied. Customers who prefer a single balance can move a card's balance into store credit on their account.
 
 = Features =
 
@@ -24,6 +24,7 @@ Gift Card & Store Credit lets you sell gift cards and lets customers spend them 
 * Part-spend a card and combine several cards on one order
 * Pay with a card as a payment method, even when it covers the whole order
 * Only the order's share is spent; the rest of the balance stays on the card
+* Checkout shows the balance due after the gift cards and store credit are applied
 * Shoppers can move a card's balance to store credit from their account
 * Store credit can also be granted or adjusted manually by an admin
 * Full refund support that reverses cards and credit correctly
@@ -77,6 +78,10 @@ Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it app
 
 == Changelog ==
 
+= 1.10.0 =
+- New: the checkout page now shows the balance due after the gift cards and store credit have been deducted — how much was applied and what is still left to pay (or £0.00 when the order is fully covered).
+- New public helpers `Cart::balance_due()`, `Cart::card_use()`, `Cart::credit_use()` and the `Cart::balance_due_notice()` renderer, hooked into the checkout notice area with a dedicated `gcc-checkout-due` style.
+- Suite: 95 checks, including three new tests for the balance-due line (partial, fully covered, and no redemption on the cart).
 = 1.9.1 =
 - Fix: gateway settlement no longer drains a card's whole balance when the order only spent part of it. A £50 card used on a £3.80 order now settles £3.80 and keeps £46.20 on the card, so the card stays active for the next purchase.
 - Settlement takes each card's recorded spend from the order's `_gcc_redemption` capture meta (`Wallet::settle()` + new `captured_card_spend()` helper), clamped to the card's balance; previously it consumed the full balance.
