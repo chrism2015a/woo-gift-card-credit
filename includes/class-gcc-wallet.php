@@ -447,6 +447,14 @@ class Wallet {
 
 		$user_id = (int) $order->get_user_id();
 
+		// A repeated process_payment() — the block checkout retries, or a shopper
+		// double-submits — must not take from the cards a second time. The first
+		// settlement already moved each card's share; draining again would destroy
+		// the remainder and make a partially used card read as fully used.
+		if ( $order->get_meta( '_gcc_settled', true ) ) {
+			return $result;
+		}
+
 		// What capture_redemption() earmarked for cards on this order. Settle must
 		// consume the fee's share, never the card's whole balance: draining more
 		// than the order actually spent destroys the shopper's remaining balance
@@ -535,6 +543,7 @@ class Wallet {
 		$order->update_meta_data( '_gcc_credit_amount', (float) $credit_amount );
 		$order->update_meta_data( '_gcc_leftover', round( (float) $result['leftover'], wc_get_rounding_precision() ) );
 		$order->update_meta_data( '_gcc_redemption', $result );
+		$order->update_meta_data( '_gcc_settled', 'yes' );
 		$order->save();
 
 		// Store credit spend.

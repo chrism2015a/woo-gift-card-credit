@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.10.3
+Stable tag: 1.10.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,9 @@ Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it app
 
 == Changelog ==
 
+= 1.10.4 =
+- **Fixed a gift card being marked fully used after a repeated settlement.** On the block checkout (and on any double submit) `process_payment()` can run more than once for the same order. The second run re-entered `Wallet::settle()` and took from the card again, so a £50 card spent on a £3.80 order lost its £46.20 remainder and read as "fully used" on the next attempt. Settlement is now idempotent: a `_gcc_settled` order meta flag makes a repeated settle a no-op, mirroring the existing `_gcc_restored` refund guard.
+- **Tests:** added a regression test that settles the same order twice and asserts the card keeps its £46.20 balance, stays active and redeemable. Suite: 105 passed / 0 failed.
 = 1.10.3 =
 - **Fixed a misleading "applied" notice on URL redemptions.** A `?code=GC-…` link could be accepted by the wallet while the order stayed untouched (e.g. when the cart total is zero at sync time, such as buying a gift card itself), yet checkout still said *"Gift card … applied to your order."* while the total remained full price. `Cart::load_code_from_request()` now verifies the redemption fee actually landed on the cart — mirroring the existing AJAX guard — and otherwise drops the code and reports that the card could not be applied.
 - **Tests:** added a regression test asserting a URL redemption that cannot land a fee reports an error, leaves no fee on the cart, and does not silently keep the card in the wallet. Suite: 100 passed / 0 failed.

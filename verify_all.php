@@ -1638,10 +1638,10 @@ function gcc_order_from_cart( $user_id = 0 ) {
 // Tests.
 // ---------------------------------------------------------------------------
 
-gcc_test( 'Plugin loads and reports version 1.10.3', function () {
+gcc_test( 'Plugin loads and reports version 1.10.4', function () {
 	ok( class_exists( 'GCC\Cart' ), 'Cart class autoloads' );
 	ok( class_exists( 'GCC\Gateways\Gateway' ), 'Gateway class autoloads' );
-	is_same( '1.10.3', GCC_VERSION, 'GCC_VERSION is 1.10.3' );
+	is_same( '1.10.4', GCC_VERSION, 'GCC_VERSION is 1.10.4' );
 } );
 
 gcc_test( 'Confirmation balance is hooked into the order confirmation', function () {
@@ -2002,6 +2002,39 @@ gcc_test( 'Gateway settles a partially used order and keeps the remainder', func
 	is_money( 40.0, $fresh->balance, 'only the order share left the card' );
 	is_same( 'active', $fresh->status, 'card stays active with remaining balance' );
 	is_money( 60.0, (float) $order->get_meta( '_gcc_card_amount' ), 'order records the spent amount' );
+} );
+
+gcc_test( 'A second settlement of the same order does not drain the card again', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 15;
+	$GLOBALS['gcc_users'][15]    = (object) array( 'user_email' => 'settle-twice@example.com' );
+
+	$card = gcc_make_card( 50.0, array( 'user_id' => 15 ) );
+
+	WC()->cart->goods_total = 3.80;
+
+	gcc_apply_and_sync( $card->code );
+
+	$order = gcc_order_from_cart( 15 );
+
+	$gateway = new Gateway();
+	$result  = $gateway->process_payment( $order->get_id() );
+
+	is_same( 'success', $result['result'], 'gateway settles the order' );
+
+	$fresh = Card::get( $card->id );
+	is_money( 46.20, $fresh->balance, 'first settlement leaves £46.20' );
+
+	// The block checkout (and a double submit) can run process_payment() more than
+	// once for the same order. The second run must not take from the card again —
+	// otherwise the £46.20 remainder is destroyed and the card reads as fully used.
+	$result2 = $gateway->process_payment( $order->get_id() );
+
+	$fresh = Card::get( $card->id );
+	is_money( 46.20, $fresh->balance, 'second settlement does not drain the card further' );
+	is_same( 'active', $fresh->status, 'card stays active after a repeated settlement' );
+	ok( $fresh->is_redeemable(), 'card is still redeemable after a repeated settlement' );
 } );
 
 gcc_test( 'Gateway rejects an amount above the recorded fee', function () {
