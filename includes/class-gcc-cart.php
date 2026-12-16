@@ -322,11 +322,24 @@ class Cart {	/**
 	/**
 	 * Whether a fee line belongs to this plugin's redemption.
 	 *
+	 * Third-party code (page builders, quote/invoice plugins) can replace a
+	 * cart fee item with a plain object that has no get_meta() method, so the
+	 * meta is read defensively: a fee that cannot be identified is simply not
+	 * ours.
+	 *
 	 * @param object $fee Cart fee item.
 	 * @return bool
 	 */
 	protected static function is_gcc_fee( $fee ) {
-		return $fee && self::FEE_META === $fee->get_meta( '_gcc_fee' );
+		if ( ! $fee ) {
+			return false;
+		}
+
+		if ( method_exists( $fee, 'get_meta' ) ) {
+			return self::FEE_META === $fee->get_meta( '_gcc_fee' );
+		}
+
+		return ! empty( $fee->meta_data ) && self::FEE_META === $fee->meta_data['_gcc_fee'];
 	}
 
 	/**

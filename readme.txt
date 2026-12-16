@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.10.1
+Stable tag: 1.10.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,9 @@ Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it app
 
 == Changelog ==
 
+= 1.10.2 =
+- Fix: fatal error on checkout when a third-party plugin replaces cart fee items with plain objects — `is_gcc_fee()` now reads the fee meta defensively (`method_exists` check) instead of assuming `get_meta()` exists, so checkout no longer dies with "Call to undefined method stdClass::get_meta()".
+- Test: new regression test swaps the redemption fee for a `stdClass` and verifies the balance-due line still renders.
 = 1.10.1 =
 - Fix: the payment-completion order note carried a literal `\u0027` escape instead of an apostrophe; it now reads correctly.
 - Harden the remaining-balance guard in the gateway note loop against a missing `remaining` key.

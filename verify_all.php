@@ -1638,10 +1638,10 @@ function gcc_order_from_cart( $user_id = 0 ) {
 // Tests.
 // ---------------------------------------------------------------------------
 
-gcc_test( 'Plugin loads and reports version 1.10.1', function () {
+gcc_test( 'Plugin loads and reports version 1.10.2', function () {
 	ok( class_exists( 'GCC\Cart' ), 'Cart class autoloads' );
 	ok( class_exists( 'GCC\Gateways\Gateway' ), 'Gateway class autoloads' );
-	is_same( '1.10.1', GCC_VERSION, 'GCC_VERSION is 1.10.1' );
+	is_same( '1.10.2', GCC_VERSION, 'GCC_VERSION is 1.10.2' );
 } );
 
 gcc_test( 'Confirmation balance is hooked into the order confirmation', function () {
@@ -2286,6 +2286,36 @@ gcc_test( 'Checkout shows the balance due after the gift card is deducted', func
 	ok( false !== strpos( $html, '£50.00' ), 'notice shows the applied amount' );
 	ok( false !== strpos( $html, '£3.80' ), 'notice shows the balance due' );
 	ok( false !== strpos( $html, 'Balance due' ), 'notice labels the balance due' );
+} );
+
+gcc_test( 'Checkout survives fee items third-party code turns into plain objects', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 28;
+	$GLOBALS['gcc_users'][28]    = (object) array( 'user_email' => 'plain@example.com' );
+
+	$card = gcc_make_card( 50.0, array( 'user_id' => 28 ) );
+
+	WC()->cart->goods_total = 53.80;
+
+	gcc_apply_and_sync( $card->code );
+
+	// Simulate a plugin that swaps cart fee items for plain objects with no
+	// get_meta() method: identifying the fee must degrade gracefully, not fatal.
+	foreach ( WC()->cart->fees as $key => $fee ) {
+		$plain                       = new stdClass();
+		$plain->amount               = $fee->amount;
+		$plain->meta_data            = array( '_gcc_fee' => GCC\Cart::FEE_META );
+		WC()->cart->fees[ $key ]   = $plain;
+	}
+
+	is_money( 3.80, Cart::balance_due(), 'balance due still computed with a plain-object fee' );
+
+	ob_start();
+	Cart::balance_due_notice();
+	$html = ob_get_clean();
+
+	ok( false !== strpos( $html, '£3.80' ), 'notice still renders with a plain-object fee' );
 } );
 
 gcc_test( 'Checkout balance due is zero when the card covers the order', function () {
