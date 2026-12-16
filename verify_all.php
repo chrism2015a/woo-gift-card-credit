@@ -260,6 +260,10 @@ function sanitize_text_field( $text ) {
 	return is_string( $text ) ? trim( strip_tags( $text ) ) : '';
 }
 
+function sanitize_key( $key ) {
+	return preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $key ) );
+}
+
 function sanitize_email( $email ) {
 	return filter_var( $email, FILTER_SANITIZE_EMAIL );
 }
@@ -836,7 +840,7 @@ class GCC_Fake_WPDB {
 				continue;
 			}
 
-			if ( preg_match( '/^REPLACE\(REPLACE\(UPPER\(code\), \' \'\), \'-\', \'\'\)\s*=\s*(.+)$/i', $condition, $m ) ) {
+			if ( preg_match( '/^REPLACE\(REPLACE\(UPPER\(code\), \' \', \'\'\), \'-\', \'\'\)\s*=\s*(.+)$/i', $condition, $m ) ) {
 				$value = trim( $m[1] );
 
 				if ( preg_match( '/^\'(.*)\'$/s', $value, $vm ) ) {
@@ -1046,6 +1050,7 @@ class WC_Order_Item_Product extends WC_Order_Item {
 	public $product_id = 0;
 	public $quantity = 1;
 	public $subtotal = 0.0;
+	public $product = null;
 
 	public function __construct( $product_id = 0, $quantity = 1 ) {
 		parent::__construct( 'line_item', '' );
@@ -1068,6 +1073,69 @@ class WC_Order_Item_Product extends WC_Order_Item {
 	public function get_total() {
 		return $this->subtotal;
 	}
+
+	public function set_product( $product ) {
+		$this->product = $product;
+
+		if ( $product ) {
+			$this->product_id = $product->get_id();
+		}
+	}
+
+	public function get_product() {
+		return $this->product;
+	}
+}
+
+/**
+ * Minimal WC_Product fake: enough meta/price behaviour for the gift card
+ * product feature (is_gift_card_product, product_card_type, issue_for_order).
+ */
+class WC_Product {
+	public static $store  = array();
+	public static $next_id = 500;
+
+	public $id = 0;
+	public $price = 0.0;
+	public $meta_data = array();
+
+	public function __construct( $args = array() ) {
+		$this->id = self::$next_id++;
+
+		foreach ( $args as $key => $value ) {
+			$this->$key = $value;
+		}
+
+		self::$store[ $this->id ] = $this;
+	}
+
+	public function get_id() {
+		return $this->id;
+	}
+
+	public function get_price() {
+		return $this->price;
+	}
+
+	public function get_meta( $key, $single = true ) {
+		return isset( $this->meta_data[ $key ] ) ? $this->meta_data[ $key ] : '';
+	}
+
+	public function update_meta_data( $key, $value ) {
+		$this->meta_data[ $key ] = $value;
+	}
+
+	public function save() {
+		return true;
+	}
+}
+
+function wc_get_product( $id ) {
+	if ( $id instanceof WC_Product ) {
+		return $id;
+	}
+
+	return isset( WC_Product::$store[ $id ] ) ? WC_Product::$store[ $id ] : false;
 }
 
 class WC_Order_Item_Coupon extends WC_Order_Item {
@@ -1513,6 +1581,8 @@ WC_Order::$store   = array();
 WC_Order::$next_id = 1000;
 WC_Coupon::$store  = array();
 WC_Coupon::$next_id = 100;
+WC_Product::$store  = array();
+WC_Product::$next_id = 500;
 
 Wallet::clear();
 Settings::flush();
@@ -1638,10 +1708,108 @@ function gcc_order_from_cart( $user_id = 0 ) {
 // Tests.
 // ---------------------------------------------------------------------------
 
-gcc_test( 'Plugin loads and reports version 1.10.4', function () {
+gcc_test( 'Plugin loads and reports version 1.10.5', function () {
 	ok( class_exists( 'GCC\Cart' ), 'Cart class autoloads' );
 	ok( class_exists( 'GCC\Gateways\Gateway' ), 'Gateway class autoloads' );
-	is_same( '1.10.4', GCC_VERSION, 'GCC_VERSION is 1.10.4' );
+	is_same( '1.10.5', GCC_VERSION, 'GCC_VERSION is 1.10.5' );
+} );
+
+gcc_test( 'A gift card product issues a card when the order completes', function () {
+	gcc_reset();
+
+	// Keep the email path out of the way; this test is about issuance.
+	Settings::update( array( 'send_email_to_buyer' => 'no' ) );
+
+	$product = new WC_Product(
+		array(
+			'price'     => 25.0,
+			'meta_data' => array(
+				'_gcc_is_gift_card' => 'yes',
+				'_gcc_card_type'    => 'digital',
+			),
+		)
+	);
+
+	ok( GCC\Orders::is_gift_card_product( $product ), 'product flagged as a gift card' );
+	is_same( 'digital', GCC\Orders::product_card_type( $product ), 'card type reads from product meta' );
+
+	$order = new WC_Order( array( 'user_id' => 42 ) );
+	$order->update_meta_data( '_billing_first_name', 'Ada' );
+
+	$item = new WC_Order_Item_Product( $product->get_id(), 2 );
+	$item->set_product( $product );
+	$item->add_meta_data( '_gcc_recipient_email', 'friend@example.com' );
+	$item->add_meta_data( '_gcc_recipient_name', 'Grace' );
+	$item->add_meta_data( '_gcc_message', 'Enjoy!' );
+	$order->add_item( $item );
+	$order->save();
+
+	GCC\Orders::issue_for_order( $order->get_id() );
+
+	$issued = json_decode( (string) $order->get_meta( '_gcc_cards_issued' ), true );
+	ok( is_array( $issued ) && count( $issued ) === 2, 'one card issued per unit quantity' );
+
+	$cards = $GLOBALS['wpdb']->tables[ Install::cards_table() ];
+
+	ok( count( $cards ) === 2, 'two card rows exist' );
+
+	foreach ( $cards as $row ) {
+		is_money( 25.0, (float) $row->balance, 'card carries the product price' );
+		is_money( 25.0, (float) $row->initial_amount, 'initial amount matches price' );
+		is_same( 42, (int) $row->user_id, 'card belongs to the buyer' );
+		is_same( $order->get_id(), (int) $row->purchase_order_id, 'purchase order recorded' );
+		is_same( 'friend@example.com', $row->recipient_email, 'recipient email carried over' );
+		is_same( 'Grace', $row->recipient_name, 'recipient name carried over' );
+		is_same( 'Enjoy!', $row->message, 'gift message carried over' );
+	}
+
+	// Issuing twice must not double-issue.
+	GCC\Orders::issue_for_order( $order->get_id() );
+
+	ok( count( $GLOBALS['wpdb']->tables[ Install::cards_table() ] ) === 2, 'a second completion does not issue more cards' );
+} );
+
+gcc_test( 'A non-gift-card product issues nothing', function () {
+	gcc_reset();
+
+	Settings::update( array( 'send_email_to_buyer' => 'no' ) );
+
+	$product = new WC_Product( array( 'price' => 10.0 ) );
+	ok( ! GCC\Orders::is_gift_card_product( $product ), 'plain product is not a gift card' );
+
+	$order = new WC_Order( array( 'user_id' => 7 ) );
+	$item  = new WC_Order_Item_Product( $product->get_id(), 1 );
+	$item->set_product( $product );
+	$order->add_item( $item );
+	$order->save();
+
+	GCC\Orders::issue_for_order( $order->get_id() );
+
+	ok( '' === (string) $order->get_meta( '_gcc_cards_issued' ), 'no cards issued meta on a plain order' );
+	ok( 0 === count( $GLOBALS['wpdb']->tables[ Install::cards_table() ] ), 'no card rows created' );
+} );
+
+gcc_test( 'Admin save persists the gift card product flags', function () {
+	gcc_reset();
+
+	$product = new WC_Product( array( 'price' => 50.0 ) );
+
+	$_POST['gcc_is_gift_card'] = 'yes';
+	$_POST['gcc_card_type']    = 'physical';
+
+	GCC\Orders::save_product_fields( $product );
+
+	is_same( 'yes', $product->get_meta( '_gcc_is_gift_card' ), 'gift card flag persisted' );
+	is_same( 'physical', $product->get_meta( '_gcc_card_type' ), 'card type persisted' );
+	ok( GCC\Orders::is_gift_card_product( $product ), 'product now reads as a gift card' );
+
+	// An unknown type falls back to digital.
+	$_POST['gcc_is_gift_card'] = 'yes';
+	$_POST['gcc_card_type']    = 'not-a-real-type';
+	GCC\Orders::save_product_fields( $product );
+	is_same( 'digital', $product->get_meta( '_gcc_card_type' ), 'unknown type falls back to digital' );
+
+	unset( $_POST['gcc_is_gift_card'], $_POST['gcc_card_type'] );
 } );
 
 gcc_test( 'Confirmation balance is hooked into the order confirmation', function () {

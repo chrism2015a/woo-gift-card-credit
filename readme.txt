@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.10.4
+Stable tag: 1.10.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -77,6 +77,11 @@ Yes. The "Gift Card / Store Credit" payment method stays available while a card 
 Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it appears under WooCommerce → Settings → Payments, settles orders, supports refunds and works on the order-pay page. It is also registered with the WooCommerce Blocks `PaymentMethodRegistry`, which is what makes it appear on the block-based Cart and Checkout. Gift Cards → Settings shows a status notice confirming both registrations are live.
 
 == Changelog ==
+
+= 1.10.5 =
+- **Tests: covered the gift-card product / order-completion flow.** `Orders::issue_for_order()` (which mints a card when an order containing a gift-card product completes) had no test coverage. Added a `WC_Product` fake and `wc_get_product()` to the harness, plus three regression tests: a gift-card product with quantity 2 issues two cards on completion, a plain product issues none, and the admin save persists the gift-card product flags.
+- **Fixed a latent bug in the test harness.** The `code_exists()` SQL shape matcher in `verify_all.php` was missing the inner `REPLACE()` replacement argument, so any card-code uniqueness check against a non-empty table silently matched every row. This blocked multi-card generation in tests; the matcher now mirrors the real query.
+- **Tests:** suite now 131 passed / 0 failed (up from 105).
 
 = 1.10.4 =
 - **Fixed a gift card being marked fully used after a repeated settlement.** On the block checkout (and on any double submit) `process_payment()` can run more than once for the same order. The second run re-entered `Wallet::settle()` and took from the card again, so a £50 card spent on a £3.80 order lost its £46.20 remainder and read as "fully used" on the next attempt. Settlement is now idempotent: a `_gcc_settled` order meta flag makes a repeated settle a no-op, mirroring the existing `_gcc_restored` refund guard.
