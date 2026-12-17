@@ -1708,10 +1708,10 @@ function gcc_order_from_cart( $user_id = 0 ) {
 // Tests.
 // ---------------------------------------------------------------------------
 
-gcc_test( 'Plugin loads and reports version 1.10.5', function () {
+gcc_test( 'Plugin loads and reports version 1.10.6', function () {
 	ok( class_exists( 'GCC\Cart' ), 'Cart class autoloads' );
 	ok( class_exists( 'GCC\Gateways\Gateway' ), 'Gateway class autoloads' );
-	is_same( '1.10.5', GCC_VERSION, 'GCC_VERSION is 1.10.5' );
+	is_same( '1.10.6', GCC_VERSION, 'GCC_VERSION is 1.10.6' );
 } );
 
 gcc_test( 'A gift card product issues a card when the order completes', function () {
@@ -2566,6 +2566,56 @@ gcc_test( 'No balance-due notice without a redemption on the cart', function () 
 	$html = ob_get_clean();
 
 	ok( '' === trim( $html ), 'nothing rendered when no card is applied' );
+} );
+
+gcc_test( 'A part-used card stays redeemable on a later visit', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_current_user'] = 71;
+	$GLOBALS['gcc_users'][71]    = (object) array( 'user_email' => 'reuse@example.com' );
+
+	$card = gcc_make_card( 50.0, array( 'user_id' => 71 ) );
+	$code = $card->code;
+
+	// First purchase: a £3.80 order paid with the £50 card.
+	WC()->cart->goods_total = 3.80;
+	gcc_apply_and_sync( $code );
+
+	$order = gcc_order_from_cart( 71 );
+	$gateway = new Gateway();
+	$gateway->process_payment( $order->get_id() );
+
+	$fresh = Card::get( $card->id );
+	is_money( 46.20, $fresh->balance, 'first order leaves £46.20 on the card' );
+	ok( $fresh->is_redeemable(), 'card is still redeemable right after the first order' );
+
+	// Second visit: the shopper is back with a fresh cart and a new order. The
+	// reported bug was that the card still read as "fully used" here. The cart is
+	// emptied by hand and the wallet cleared — but not the database — so the card's
+	// balance survives between the two visits, the way a real return visit does.
+	WC()->cart->empty_cart();
+	WC()->cart->goods_total = 12.0;
+	Wallet::clear();
+	WC()->session->set( 'gcc_applied', array() );
+
+	$reapplied = Wallet::apply_code( $code );
+
+	ok( true === $reapplied, 'the part-used card applies again on a later visit' );
+
+	// Let the totals cycle run so the fee reflects the new £12 cart.
+	gcc_recalc();
+
+	is_money( 12.0, Cart::card_use(), 'the second order takes the full £12 from the card' );
+
+	$order2 = gcc_order_from_cart( 71 );
+	$gateway->process_payment( $order2->get_id() );
+
+	$final = Card::find_by_code( $code );
+
+	ok( null !== $final, 'the card is still findable after the second order' );
+	is_money( 34.20, $final->balance, 'second order leaves £34.20 on the card' );
+	is_same( 'active', $final->status, 'card stays active after the second order' );
+	ok( $final->is_redeemable(), 'card is still redeemable after the second order' );
 } );
 
 // ---------------------------------------------------------------------------

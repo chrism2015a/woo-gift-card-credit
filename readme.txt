@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.10.5
+Stable tag: 1.10.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,14 @@ Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it app
 
 == Changelog ==
 
+= 1.10.6 =
+Fixes a partially-used gift card reading as "fully used" on a later visit.
+
+A shopper spent £3.80 of a £50 gift card on one order, then came back to spend the rest. The second attempt reported the card as fully used even though a healthy balance remained.
+
+- **Settlement now takes only the fee the order actually carried.** `Wallet::settle()` charges each card the amount the capture earmarked for it (`captured_card_spend()`), never the card's whole balance, so a part-used card keeps its remainder instead of being drained to zero and flipped to `redeemed`.
+- **Regression test added** ("A part-used card stays redeemable on a later visit"): a £50 card pays a £3.80 order, then — on a fresh cart and a new order in the same database — applies again and settles £12, leaving £34.20 and staying `active`.
+- Suite: 139 passed / 0 failed (up from 131).
 = 1.10.5 =
 - **Tests: covered the gift-card product / order-completion flow.** `Orders::issue_for_order()` (which mints a card when an order containing a gift-card product completes) had no test coverage. Added a `WC_Product` fake and `wc_get_product()` to the harness, plus three regression tests: a gift-card product with quantity 2 issues two cards on completion, a plain product issues none, and the admin save persists the gift-card product flags.
 - **Fixed a latent bug in the test harness.** The `code_exists()` SQL shape matcher in `verify_all.php` was missing the inner `REPLACE()` replacement argument, so any card-code uniqueness check against a non-empty table silently matched every row. This blocked multi-card generation in tests; the matcher now mirrors the real query.
