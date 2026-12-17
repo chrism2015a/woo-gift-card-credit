@@ -669,11 +669,27 @@ class Cart {	/**
 
 		if ( ! $fee_total && ( self::$card_use > 0 || self::$credit_use > 0 ) ) {
 			// No fee line on the order but the wallet carried amounts (e.g. an
-			// order built without going through the cart sync). Fall back to
-			// the wallet's own intent so the capture is still correct.
-			$card_amount   = self::$card_use;
-			$credit_amount = self::$credit_use;
-			$fee_total     = round( $card_amount + $credit_amount, wc_get_rounding_precision() );
+			// order built without going through the cart sync). Fall back to the
+			// wallet's own intent so the capture is still correct — but never more
+			// than the order can actually absorb.
+			//
+			// self::$card_use / self::$credit_use are statics left over from the
+			// last cart sync, so they can describe a *different*, larger cart than
+			// the one this order was built from (the shopper reduced the cart, a
+			// stale fee line was dropped, or the order was assembled outside the
+			// sync). Charging that stale amount drains the card to zero and flips
+			// it to "fully used" — the reported bug. The order can never pay more
+			// than its own total plus the fees it already carries, so clamp to that.
+			$capacity = round( max( 0.0, (float) $order->get_total() ) + self::other_fee_total( $order ), wc_get_rounding_precision() );
+
+			$card_amount   = round( min( self::$card_use, $capacity ), wc_get_rounding_precision() );
+			$credit_amount = round( min( self::$credit_use, max( 0.0, $capacity - $card_amount ) ), wc_get_rounding_precision() );
+
+			// Keep the recorded fee total honest: it must equal what the order's
+			// gift-card fee lines actually carry, never the inflated fallback. With
+			// no fee line on the order the recorded total stays at the captured
+			// amounts, which the gateway already validates against the order total.
+			$fee_total = round( $card_amount + $credit_amount, wc_get_rounding_precision() );
 		}
 
 		if ( Wallet::credit_allowed() && ! $credit_amount ) {
@@ -719,6 +735,36 @@ class Cart {	/**
 		}
 
 		return $items;
+	}
+
+	/**
+	 * Sum of the order's fee lines that are NOT the plugin's redemption fee.
+	 *
+	 * Shipping, gift wrap and any third-party fee lines are part of what a gift
+	 * card or store credit may legitimately cover, so they count towards the
+	 * order's absorption capacity when clamping the capture fallback.
+	 *
+	 * @param \WC_Order $order Order.
+	 * @return float
+	 */
+	protected static function other_fee_total( $order ) {
+		$total = 0.0;
+
+		foreach ( $order->get_items( 'fee' ) as $item ) {
+			if ( self::FEE_META === $item->get_meta( '_gcc_fee' ) ) {
+				continue;
+			}
+
+			// Real fee items expose get_total() (fee plus tax); fall back to the
+			// amount so the helper also works with lighter item objects.
+			if ( method_exists( $item, 'get_total' ) ) {
+				$total += (float) $item->get_total();
+			} elseif ( method_exists( $item, 'get_amount' ) ) {
+				$total += (float) $item->get_amount();
+			}
+		}
+
+		return round( $total, wc_get_rounding_precision() );
 	}
 
 	/**

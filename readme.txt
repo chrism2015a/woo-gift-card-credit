@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.10.6
+Stable tag: 1.10.7
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,15 @@ Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it app
 
 == Changelog ==
 
+= 1.10.7 =
+Stops a part-used gift card from being drained to "fully used" when the order it is paid on carries no redemption fee.
+
+A shopper spent part of a gift card, then on a later order the card read as fully used even though a healthy balance remained.
+
+- **Root cause:** when an order carried no redemption fee line, `Cart::capture_redemption()` fell back to the static `self::$card_use` / `self::$credit_use` left over from the last cart sync. Those statics describe whichever cart was synced last, so they can be the card's whole balance from an earlier, larger cart. Charging that stale amount drained the card to zero and flipped it to `redeemed`.
+- **Fix:** the fallback is now clamped to what the order can actually absorb — its total plus any non-gift-card fee lines it carries (shipping, gift wrap) — via a new `Cart::other_fee_total()` helper. The recorded fee total is no longer inflated to match the stale amount, so the gateway's ceiling check stays honest.
+- **Regression test added** ("A stale wallet amount never drains the card on an order without the fee"): a £50 card is synced against a £50 cart, then an order worth £2 with no fee line is captured and settled; the capture is clamped to £2, the card keeps £48 and stays `active`.
+- Suite: 139 → 144 passed / 0 failed.
 = 1.10.6 =
 Fixes a partially-used gift card reading as "fully used" on a later visit.
 

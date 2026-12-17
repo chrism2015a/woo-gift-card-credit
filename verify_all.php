@@ -1708,10 +1708,10 @@ function gcc_order_from_cart( $user_id = 0 ) {
 // Tests.
 // ---------------------------------------------------------------------------
 
-gcc_test( 'Plugin loads and reports version 1.10.6', function () {
+gcc_test( 'Plugin loads and reports version 1.10.7', function () {
 	ok( class_exists( 'GCC\Cart' ), 'Cart class autoloads' );
 	ok( class_exists( 'GCC\Gateways\Gateway' ), 'Gateway class autoloads' );
-	is_same( '1.10.6', GCC_VERSION, 'GCC_VERSION is 1.10.6' );
+	is_same( '1.10.7', GCC_VERSION, 'GCC_VERSION is 1.10.7' );
 } );
 
 gcc_test( 'A gift card product issues a card when the order completes', function () {
@@ -2616,6 +2616,44 @@ gcc_test( 'A part-used card stays redeemable on a later visit', function () {
 	is_money( 34.20, $final->balance, 'second order leaves £34.20 on the card' );
 	is_same( 'active', $final->status, 'card stays active after the second order' );
 	ok( $final->is_redeemable(), 'card is still redeemable after the second order' );
+} );
+
+gcc_test( 'A stale wallet amount never drains the card on an order without the fee', function () {
+	gcc_reset();
+
+	// The reported bug: a part-used card read as "fully used". The card's spent
+	// share is taken from self::$card_use / self::$credit_use — statics left over
+	// from the last cart sync. When the order that actually gets paid carries no
+	// redemption fee line (WooCommerce dropped it, or it was assembled outside the
+	// cart sync), the old capture fallback charged that stale amount, which can be
+	// the card's whole balance from an earlier, larger cart, draining it to zero.
+	$card = gcc_make_card( 50.0 );
+
+	// A sync against a large cart leaves self::$card_use at the full £50.
+	WC()->cart->goods_total = 50.0;
+	Wallet::apply_code( $card->code );
+	Cart::sync();
+
+	// The order that is actually paid carries no redemption fee line and is only
+	// worth £2.00 (e.g. the shopper reduced the cart, or the fee line was lost).
+	$order = new WC_Order( array( 'user_id' => 0 ) );
+	$order->set_total( 2.0 );
+	$order->save();
+
+	Cart::capture_redemption( $order->get_id(), array(), $order );
+
+	// The capture must be clamped to what the order can absorb, never the stale £50.
+	is_money( 2.0, (float) $order->get_meta( '_gcc_card_amount' ), 'capture is clamped to the order total, not the stale wallet amount' );
+
+	$gateway = new Gateway();
+	$gateway->process_payment( $order->get_id() );
+
+	$fresh = Card::get( $card->id );
+
+	is_money( 48.0, $fresh->balance, 'the card keeps its remainder instead of being drained' );
+	is_same( 'active', $fresh->status, 'the card is not flipped to redeemed' );
+	ok( $fresh->is_redeemable(), 'the card is still redeemable after the order' );
+	is_same( '', $fresh->get_unusable_reason(), 'the card never reads as fully used' );
 } );
 
 // ---------------------------------------------------------------------------
