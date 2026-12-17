@@ -205,6 +205,59 @@ class Gateway extends \WC_Payment_Gateway {
 			);
 		}
 
+		// "There was an error processing your order" is WooCommerce's generic exception
+		// fallback, shown when the payment step throws. The store that reported it had no
+		// checkout log, so the exception was never captured. Wrap the whole payment in a
+		// try/catch and log anything that escapes, so the next failure carries a stack
+		// trace instead of only the generic message.
+		try {
+			return $this->process_payment_inner( $order );
+		} catch ( \Throwable $e ) {
+			$this->log_payment_failure( $order, $e );
+			throw $e;
+		}
+	}
+
+	/**
+	 * Record a process_payment failure to the WooCommerce log.
+	 *
+	 * @param \WC_Order  $order Order being paid.
+	 * @param \Throwable $e     The escaping exception.
+	 */
+	protected function log_payment_failure( $order, $e ) {
+		if ( ! function_exists( 'wc_get_logger' ) ) {
+			return;
+		}
+
+		$logger = wc_get_logger();
+		$logger->error(
+			sprintf(
+				'process_payment failed on order %d: %s',
+				$order->get_id(),
+				$e->getMessage()
+			),
+			array(
+				'source'  => 'gcc-gift-card',
+				'context' => array(
+					'order_id'    => $order->get_id(),
+					'file'        => $e->getFile(),
+					'line'        => $e->getLine(),
+					'trace'       => $e->getTraceAsString(),
+					'card_amount' => (float) $order->get_meta( '_gcc_card_amount' ),
+					'credit'      => (float) $order->get_meta( '_gcc_credit_amount' ),
+					'total'       => (float) $order->get_total(),
+				),
+			)
+		);
+	}
+
+	/**
+	 * The original process_payment body, separated so the wrapper can catch and log.
+	 *
+	 * @param \WC_Order $order Order.
+	 * @return array{result:string,redirect:?string,messages:?string}
+	 */
+	protected function process_payment_inner( $order ) {
 		$card_amount  = (float) $order->get_meta( '_gcc_card_amount' );
 		$credit_amount = (float) $order->get_meta( '_gcc_credit_amount' );
 		$grand_total  = (float) $order->get_total();

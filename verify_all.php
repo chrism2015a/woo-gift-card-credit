@@ -398,6 +398,40 @@ function wc_format_datetime( $date ) {
 	return $date;
 }
 
+class GCC_Test_Logger {
+	public $entries = array();
+
+	public function error( $message, $args = array() ) {
+		$this->entries[] = array(
+			'message' => $message,
+			'args'    => $args,
+		);
+	}
+
+	public function debug( $message, $args = array() ) {
+		$this->entries[] = array(
+			'message' => $message,
+			'args'    => $args,
+		);
+	}
+}
+
+function wc_get_logger() {
+	global $gcc_test_logger;
+
+	if ( ! isset( $gcc_test_logger ) ) {
+		$gcc_test_logger = new GCC_Test_Logger();
+	}
+
+	return $gcc_test_logger;
+}
+
+function gcc_test_reset_logger() {
+	global $gcc_test_logger;
+	$gcc_test_logger = new GCC_Test_Logger();
+	return $gcc_test_logger;
+}
+
 function add_shortcode( $tag, $callback ) {}
 function add_rewrite_endpoint( $name, $flags ) {}
 function settings_fields( $group ) {}
@@ -1165,6 +1199,7 @@ class WC_Order extends WC_Order_Item {
 	public $transaction_id = '';
 	public $payment_method = '';
 	public $order_number = '';
+	public $throw_on_get_items = false;
 
 	public function __construct( $args = array() ) {
 		parent::__construct( 'order', '' );
@@ -1225,6 +1260,10 @@ class WC_Order extends WC_Order_Item {
 	}
 
 	public function get_items( $type = '' ) {
+		if ( $this->throw_on_get_items ) {
+			throw new RuntimeException( 'forced get_items failure' );
+		}
+
 		if ( '' === $type ) {
 			return $this->items;
 		}
@@ -1708,10 +1747,10 @@ function gcc_order_from_cart( $user_id = 0 ) {
 // Tests.
 // ---------------------------------------------------------------------------
 
-gcc_test( 'Plugin loads and reports version 1.10.7', function () {
+gcc_test( 'Plugin loads and reports version 1.10.8', function () {
 	ok( class_exists( 'GCC\Cart' ), 'Cart class autoloads' );
 	ok( class_exists( 'GCC\Gateways\Gateway' ), 'Gateway class autoloads' );
-	is_same( '1.10.7', GCC_VERSION, 'GCC_VERSION is 1.10.7' );
+	is_same( '1.10.8', GCC_VERSION, 'GCC_VERSION is 1.10.8' );
 } );
 
 gcc_test( 'A gift card product issues a card when the order completes', function () {
@@ -2654,6 +2693,80 @@ gcc_test( 'A stale wallet amount never drains the card on an order without the f
 	is_same( 'active', $fresh->status, 'the card is not flipped to redeemed' );
 	ok( $fresh->is_redeemable(), 'the card is still redeemable after the order' );
 	is_same( '', $fresh->get_unusable_reason(), 'the card never reads as fully used' );
+} );
+
+gcc_test( 'Checkout logs and rethrows when capture_redemption fails', function () {
+	gcc_reset();
+
+	$card = gcc_make_card( 50.0 );
+	WC()->cart->goods_total = 2.0;
+	WC()->cart->add_fee( 'Shipping', 1.80 );
+	Wallet::apply_code( $card->code );
+	Cart::sync();
+
+	$order = gcc_order_from_cart();
+	$order->set_total( 3.8 );
+	$order->save();
+
+	// Register the order so wc_get_order() inside capture_redemption returns our
+	// throw-on-get_items() order, forcing the capture to fail mid-loop.
+	WC_Order::$store[ $order->get_id() ] = $order;
+	$order->throw_on_get_items = true;
+
+	$logger = gcc_test_reset_logger();
+	$threw  = false;
+
+	try {
+		Cart::capture_redemption( $order->get_id(), array(), $order );
+	} catch ( Throwable $e ) {
+		$threw = true;
+	}
+
+	// The store reported "error processing your order" with no log capturing it. The
+	// wrapper must log the failure and rethrow so the stack trace is recorded.
+	ok( $threw, 'capture_redemption rethrows the exception' );
+	is_same( 1, count( $logger->entries ), 'the failure was logged to wc_get_logger' );
+	$entry = $logger->entries[0];
+	is_same( 'gcc-gift-card', $entry['args']['source'], 'log entry uses the gcc-gift-card source' );
+	ok( false !== strpos( $entry['message'], 'capture_redemption failed' ), 'log message names capture_redemption' );
+	ok( isset( $entry['args']['context']['trace'] ), 'log entry carries a stack trace' );
+} );
+
+gcc_test( 'Checkout logs and rethrows when process_payment fails', function () {
+	gcc_reset();
+
+	$card = gcc_make_card( 50.0 );
+	WC()->cart->goods_total = 2.0;
+	WC()->cart->add_fee( 'Shipping', 1.80 );
+	Wallet::apply_code( $card->code );
+	Cart::sync();
+
+	$order = gcc_order_from_cart();
+	$order->set_total( 3.8 );
+	$order->save();
+	Cart::capture_redemption( $order->get_id(), array(), $order );
+
+	// Force settle() to throw by making the order's card lookup fail. We register a
+	// throw-on-get_items order so the gateway's payment path hits a Throwable.
+	$order->throw_on_get_items = true;
+	WC_Order::$store[ $order->get_id() ] = $order;
+
+	$gateway = new Gateway();
+	$logger  = gcc_test_reset_logger();
+	$threw   = false;
+
+	try {
+		$gateway->process_payment( $order->get_id() );
+	} catch ( Throwable $e ) {
+		$threw = true;
+	}
+
+	ok( $threw, 'process_payment rethrows the exception' );
+	is_same( 1, count( $logger->entries ), 'the payment failure was logged to wc_get_logger' );
+	$entry = $logger->entries[0];
+	is_same( 'gcc-gift-card', $entry['args']['source'], 'log entry uses the gcc-gift-card source' );
+	ok( false !== strpos( $entry['message'], 'process_payment failed' ), 'log message names process_payment' );
+	ok( isset( $entry['args']['context']['trace'] ), 'log entry carries a stack trace' );
 } );
 
 // ---------------------------------------------------------------------------

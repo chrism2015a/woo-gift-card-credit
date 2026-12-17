@@ -582,6 +582,55 @@ class Cart {	/**
 			return;
 		}
 
+		// The checkout that produced "There was an error processing your order" left no
+		// WooCommerce checkout log and no fatal, so the payment-step exception was never
+		// captured. Wrap the whole capture in a try/catch and log anything that escapes,
+		// so the next failure carries a stack trace instead of only the generic message.
+		try {
+			self::capture_redemption_inner( $order );
+		} catch ( \Throwable $e ) {
+			self::log_capture_failure( $order, $e );
+			throw $e;
+		}
+	}
+
+	/**
+	 * Record a capture_redemption failure to the WooCommerce log.
+	 *
+	 * @param \WC_Order $order Order being captured.
+	 * @param \Throwable $e    The escaping exception.
+	 */
+	protected static function log_capture_failure( $order, $e ) {
+		if ( ! function_exists( 'wc_get_logger' ) ) {
+			return;
+		}
+
+		$logger = wc_get_logger();
+		$logger->error(
+			sprintf(
+				'capture_redemption failed on order %d: %s',
+				$order->get_id(),
+				$e->getMessage()
+			),
+			array(
+				'source' => 'gcc-gift-card',
+				'context' => array(
+					'order_id'  => $order->get_id(),
+					'file'      => $e->getFile(),
+					'line'      => $e->getLine(),
+					'trace'     => $e->getTraceAsString(),
+				),
+			)
+		);
+	}
+
+	/**
+	 * The original capture_redemption body, separated so the wrapper can catch and log.
+	 *
+	 * @param \WC_Order $order Order.
+	 */
+	protected static function capture_redemption_inner( $order ) {
+
 		// The gift card and store credit travel on the order as a single
 		// negative fee line (see add_fee()), so by the time the order exists
 		// they have already reduced the order total. The amounts to charge

@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.10.7
+Stable tag: 1.10.8
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,15 @@ Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it app
 
 == Changelog ==
 
+= 1.10.8 =
+Adds diagnostic logging to the checkout payment path so a "There was an error processing your order" failure is captured with a stack trace.
+
+A store reported the generic WooCommerce "error processing your order" message on checkout with no checkout log and no fatal recorded, so the underlying exception could not be identified after the fact.
+
+- **Root cause (of the missing diagnosis):** `Cart::capture_redemption()` and `Gateway::process_payment()` let any exception escape unlogged. WooCommerce only writes a checkout log when logging is enabled, so without it the stack trace was lost.
+- **Fix:** both methods are now wrapped in a `try`/`catch` that records the exception (message, file, line, full trace, and order context) to the WooCommerce logger under the `gcc-gift-card` source, then rethrows. The next failure will carry a stack trace in `wp-content/uploads/wc-logs/` instead of only the generic message.
+- **Regression tests added** (2): a forced `get_items()` failure inside capture and inside payment is logged with the `gcc-gift-card` source and rethrown.
+- Suite: 144 → 154 passed / 0 failed.
 = 1.10.7 =
 Stops a part-used gift card from being drained to "fully used" when the order it is paid on carries no redemption fee.
 
