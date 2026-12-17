@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.10.8
+Stable tag: 1.10.9
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,14 @@ Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it app
 
 == Changelog ==
 
+= 1.10.9 =
+Adds a plugin-native "Log checkout failures" toggle so the diagnostic logging works without enabling WooCommerce's own logging.
+
+The 1.10.8 diagnostic logging relied on WooCommerce's logger, which only writes to `wp-content/uploads/wc-logs/` when WooCommerce logging is enabled — and that setting is not always available (some WooCommerce versions/themes hide it). The plugin now controls its own logging.
+
+- **New setting:** `debug_log` (default **on**) under Gift Cards → Settings → Diagnostics → "Log checkout failures". When off, the `capture_redemption` / `process_payment` failure logs are suppressed.
+- **Regression tests added** (2): the log can be switched off and back on from settings; the Diagnostics section and debug log field are registered on the settings screen.
+- Suite: 154 → 160 passed / 0 failed.
 = 1.10.8 =
 Adds diagnostic logging to the checkout payment path so a "There was an error processing your order" failure is captured with a stack trace.
 

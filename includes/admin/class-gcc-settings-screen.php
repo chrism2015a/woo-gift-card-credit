@@ -142,6 +142,13 @@ class Settings_Screen {
 			'gcc-settings'
 		);
 
+		add_settings_section(
+			'gcc_debug',
+			__( 'Diagnostics', 'giftcard-credit' ),
+			'__return_false',
+			'gcc-settings'
+		);
+
 		self::field( 'code_prefix', __( 'Code prefix', 'giftcard-credit' ), 'gcc_codes', 'text' );
 		self::field( 'code_length', __( 'Code length', 'giftcard-credit' ), 'gcc_codes', 'number' );
 		self::field( 'code_groups', __( 'Characters per group', 'giftcard-credit' ), 'gcc_codes', 'number' );
@@ -166,6 +173,8 @@ class Settings_Screen {
 		self::field( 'gateway_enabled', __( 'Enable the checkout gateway', 'giftcard-credit' ), 'gcc_gateway', 'checkbox' );
 		self::field( 'gateway_title', __( 'Gateway title', 'giftcard-credit' ), 'gcc_gateway', 'text' );
 		self::field( 'gateway_description', __( 'Gateway description', 'giftcard-credit' ), 'gcc_gateway', 'textarea' );
+
+		self::field( 'debug_log', __( 'Log checkout failures', 'giftcard-credit' ), 'gcc_debug', 'checkbox' );
 	}
 
 	/**

@@ -74,6 +74,9 @@ class Settings {
 			'gateway_enabled'        => 'yes',
 			'gateway_title'          => __( 'Gift Card / Store Credit', 'giftcard-credit' ),
 			'gateway_description'    => __( 'Pay with your gift card or store credit balance.', 'giftcard-credit' ),
+
+			// Diagnostics.
+			'debug_log'              => 'yes',
 		);
 	}
 

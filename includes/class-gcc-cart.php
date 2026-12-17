@@ -601,6 +601,10 @@ class Cart {	/**
 	 * @param \Throwable $e    The escaping exception.
 	 */
 	protected static function log_capture_failure( $order, $e ) {
+		if ( ! Settings::is( 'debug_log' ) ) {
+			return;
+		}
+
 		if ( ! function_exists( 'wc_get_logger' ) ) {
 			return;
 		}

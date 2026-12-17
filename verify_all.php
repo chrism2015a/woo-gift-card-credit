@@ -335,6 +335,43 @@ function wp_json_encode( $data ) {
 	return json_encode( $data );
 }
 
+function wc_format_decimal( $value, $args = array() ) {
+	// A light stub: strip thousands separators and keep the decimal point.
+	return str_replace( array( ',', ' ' ), '', (string) $value );
+}
+
+function esc_textarea( $text ) {
+	return htmlspecialchars( (string) $text, ENT_QUOTES );
+}
+
+function checked( $checked, $current = true, $display = true ) {
+	$result = (string) $checked === (string) $current ? ' checked="checked"' : '';
+	if ( $display ) {
+		echo $result;
+	}
+	return $result;
+}
+
+function selected( $selected, $current = true, $display = true ) {
+	$result = (string) $selected === (string) $current ? ' selected="selected"' : '';
+	if ( $display ) {
+		echo $result;
+	}
+	return $result;
+}
+
+function register_setting( $group, $name, $args = array() ) {
+	$GLOBALS['gcc_registered_settings'][ $name ] = $args;
+}
+
+function add_settings_section( $id, $title, $callback, $page ) {
+	$GLOBALS['gcc_settings_sections'][ $page ][ $id ] = $title;
+}
+
+function add_settings_field( $id, $title, $callback, $page, $section = 'default', $args = array() ) {
+	$GLOBALS['gcc_settings_fields'][ $page ][ $section ][ $id ] = $title;
+}
+
 function wp_list_pluck( $list, $field ) {
 	$out = array();
 
@@ -1747,10 +1784,10 @@ function gcc_order_from_cart( $user_id = 0 ) {
 // Tests.
 // ---------------------------------------------------------------------------
 
-gcc_test( 'Plugin loads and reports version 1.10.8', function () {
+gcc_test( 'Plugin loads and reports version 1.10.9', function () {
 	ok( class_exists( 'GCC\Cart' ), 'Cart class autoloads' );
 	ok( class_exists( 'GCC\Gateways\Gateway' ), 'Gateway class autoloads' );
-	is_same( '1.10.8', GCC_VERSION, 'GCC_VERSION is 1.10.8' );
+	is_same( '1.10.9', GCC_VERSION, 'GCC_VERSION is 1.10.9' );
 } );
 
 gcc_test( 'A gift card product issues a card when the order completes', function () {
@@ -2767,6 +2804,66 @@ gcc_test( 'Checkout logs and rethrows when process_payment fails', function () {
 	is_same( 'gcc-gift-card', $entry['args']['source'], 'log entry uses the gcc-gift-card source' );
 	ok( false !== strpos( $entry['message'], 'process_payment failed' ), 'log message names process_payment' );
 	ok( isset( $entry['args']['context']['trace'] ), 'log entry carries a stack trace' );
+} );
+
+gcc_test( 'Diagnostic logging can be switched off from the plugin settings', function () {
+	gcc_reset();
+
+	$card = gcc_make_card( 50.0 );
+	WC()->cart->goods_total = 2.0;
+	WC()->cart->add_fee( 'Shipping', 1.80 );
+	Wallet::apply_code( $card->code );
+	Cart::sync();
+
+	$order = gcc_order_from_cart();
+	$order->set_total( 3.8 );
+	$order->save();
+
+	WC_Order::$store[ $order->get_id() ] = $order;
+	$order->throw_on_get_items = true;
+
+	// Turn the diagnostic log off.
+	Settings::update( array( 'debug_log' => 'no' ) );
+	$logger = gcc_test_reset_logger();
+
+	$threw = false;
+
+	try {
+		Cart::capture_redemption( $order->get_id(), array(), $order );
+	} catch ( Throwable $e ) {
+		$threw = true;
+	}
+
+	// The failure still surfaces, but nothing is written while the log is off.
+	ok( $threw, 'capture_redemption still rethrows with the log disabled' );
+	is_same( 0, count( $logger->entries ), 'nothing is logged while the debug log is off' );
+
+	// Turn it back on and confirm the failure is captured again.
+	Settings::update( array( 'debug_log' => 'yes' ) );
+	$logger = gcc_test_reset_logger();
+
+	$threw = false;
+
+	try {
+		Cart::capture_redemption( $order->get_id(), array(), $order );
+	} catch ( Throwable $e ) {
+		$threw = true;
+	}
+
+	ok( $threw, 'capture_redemption rethrows with the log enabled' );
+	is_same( 1, count( $logger->entries ), 'the failure is logged again once enabled' );
+} );
+
+gcc_test( 'Settings screen registers the diagnostics section and debug log field', function () {
+	gcc_reset();
+
+	$GLOBALS['gcc_settings_sections'] = array();
+	$GLOBALS['gcc_settings_fields']   = array();
+
+	\GCC\Admin\Settings_Screen::register();
+
+	ok( isset( $GLOBALS['gcc_settings_sections']['gcc-settings']['gcc_debug'] ), 'the Diagnostics section is registered' );
+	ok( isset( $GLOBALS['gcc_settings_fields']['gcc-settings']['gcc_debug']['gcc_debug_log'] ), 'the debug log field is registered' );
 } );
 
 // ---------------------------------------------------------------------------

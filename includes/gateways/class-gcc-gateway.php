@@ -225,6 +225,10 @@ class Gateway extends \WC_Payment_Gateway {
 	 * @param \Throwable $e     The escaping exception.
 	 */
 	protected function log_payment_failure( $order, $e ) {
+		if ( ! Settings::is( 'debug_log' ) ) {
+			return;
+		}
+
 		if ( ! function_exists( 'wc_get_logger' ) ) {
 			return;
 		}
