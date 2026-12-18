@@ -1989,10 +1989,10 @@ function gcc_order_from_cart( $user_id = 0 ) {
 // Tests.
 // ---------------------------------------------------------------------------
 
-gcc_test( 'Plugin loads and reports version 1.10.10', function () {
+gcc_test( 'Plugin loads and reports version 1.11.0', function () {
 	ok( class_exists( 'GCC\Cart' ), 'Cart class autoloads' );
 	ok( class_exists( 'GCC\Gateways\Gateway' ), 'Gateway class autoloads' );
-	is_same( '1.10.10', GCC_VERSION, 'GCC_VERSION is 1.10.10' );
+	is_same( '1.11.0', GCC_VERSION, 'GCC_VERSION is 1.11.0' );
 } );
 
 gcc_test( 'A gift card product issues a card when the order completes', function () {
