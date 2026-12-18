@@ -199,23 +199,46 @@ class Gateway extends \WC_Payment_Gateway {
 		$order = wc_get_order( $order_id );
 
 		if ( ! $order ) {
-			return array(
-				'result'   => 'fail',
-				'messages' => array( __( 'Order not found.', 'giftcard-credit' ) ),
-			);
+			return $this->failure( __( 'Order not found.', 'giftcard-credit' ) );
 		}
 
 		// "There was an error processing your order" is WooCommerce's generic exception
 		// fallback, shown when the payment step throws. The store that reported it had no
 		// checkout log, so the exception was never captured. Wrap the whole payment in a
 		// try/catch and log anything that escapes, so the next failure carries a stack
-		// trace instead of only the generic message.
+		// trace instead of only the generic message. The exception is then converted into
+		// a proper 'failure' result: a thrown error reaches neither checkout frontend as
+		// JSON — classic checkout shows only the generic message, and block checkout shows
+		// a 500 "Payment failed" — while a 'failure' result shows the real reason.
 		try {
 			return $this->process_payment_inner( $order );
 		} catch ( \Throwable $e ) {
 			$this->log_payment_failure( $order, $e );
-			throw $e;
+			return $this->failure( __( 'There was an error processing your gift card payment. Please try again or contact the store.', 'giftcard-credit' ) );
 		}
+	}
+
+	/**
+	 * Build a WooCommerce-contract payment failure result.
+	 *
+	 * WooCommerce only recognises 'success' as a JSON-emitting result; anything else
+	 * that reaches the classic checkout AJAX without JSON produces the generic
+	 * "There was an error processing your order" fallback. A 'failure' result with a
+	 * 'message' is what the block checkout (Store API legacy bridge) converts into a
+	 * shopper-visible exception. The singular 'message' key is what both frontends
+	 * read, so it is set alongside a 'messages' list for backwards compatibility.
+	 *
+	 * @param string $message Shopper-visible reason.
+	 * @return array{result:string,message:string,messages:array}
+	 */
+	protected function failure( $message ) {
+		$message = (string) $message;
+
+		return array(
+			'result'   => 'failure',
+			'message'  => $message,
+			'messages' => array( $message ),
+		);
 	}
 
 	/**
@@ -268,10 +291,7 @@ class Gateway extends \WC_Payment_Gateway {
 
 		// Nothing to charge through this gateway.
 		if ( $card_amount <= 0 && $credit_amount <= 0 ) {
-			return array(
-				'result'   => 'fail',
-				'messages' => array( __( 'No gift card or store credit was applied to this order.', 'giftcard-credit' ) ),
-			);
+			return $this->failure( __( 'No gift card or store credit was applied to this order.', 'giftcard-credit' ) );
 		}
 
 		// The gift card and store credit were applied to the cart as a single
@@ -292,10 +312,7 @@ class Gateway extends \WC_Payment_Gateway {
 		$ceiling   = max( $fee_total, $grand_total );
 
 		if ( $charged > $ceiling + 0.01 ) {
-			return array(
-				'result'   => 'fail',
-				'messages' => array( __( 'The gift card amount exceeds the order total.', 'giftcard-credit' ) ),
-			);
+			return $this->failure( __( 'The gift card amount exceeds the order total.', 'giftcard-credit' ) );
 		}
 
 		$user_id = (int) $order->get_user_id();
@@ -304,10 +321,7 @@ class Gateway extends \WC_Payment_Gateway {
 		// charging an amount that no longer exists. settle() performs the actual
 		// deduction, so it must not be duplicated here.
 		if ( $credit_amount > 0 && $user_id && ! Credit::has_balance( $user_id, $credit_amount ) ) {
-			return array(
-				'result'   => 'fail',
-				'messages' => array( __( 'Your store credit balance changed. Please try again.', 'giftcard-credit' ) ),
-			);
+			return $this->failure( __( 'Your store credit balance changed. Please try again.', 'giftcard-credit' ) );
 		}
 
 		$settlement = Wallet::settle( $order, $card_amount, $credit_amount );

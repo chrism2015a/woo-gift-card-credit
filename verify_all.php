@@ -1784,10 +1784,10 @@ function gcc_order_from_cart( $user_id = 0 ) {
 // Tests.
 // ---------------------------------------------------------------------------
 
-gcc_test( 'Plugin loads and reports version 1.10.9', function () {
+gcc_test( 'Plugin loads and reports version 1.10.10', function () {
 	ok( class_exists( 'GCC\Cart' ), 'Cart class autoloads' );
 	ok( class_exists( 'GCC\Gateways\Gateway' ), 'Gateway class autoloads' );
-	is_same( '1.10.9', GCC_VERSION, 'GCC_VERSION is 1.10.9' );
+	is_same( '1.10.10', GCC_VERSION, 'GCC_VERSION is 1.10.10' );
 } );
 
 gcc_test( 'A gift card product issues a card when the order completes', function () {
@@ -2303,7 +2303,55 @@ gcc_test( 'Gateway rejects an amount above the recorded fee', function () {
 	$gateway = new Gateway();
 	$result  = $gateway->process_payment( $order->get_id() );
 
-	is_same( 'fail', $result['result'], 'gateway rejects the inflated amount' );
+	is_same( 'failure', $result['result'], 'gateway rejects the inflated amount' );
+} );
+gcc_test( 'Every gateway failure result uses the WooCommerce failure contract', function () {
+	gcc_reset();
+
+	// WooCommerce only treats 'success' as a completed payment. A failure must come
+	// back as result 'failure' with a singular 'message' (the key the Store API
+	// legacy bridge reads) — returning 'fail' made block checkout report a 500 and
+	// classic checkout fall back to the generic "There was an error processing your
+	// order" string, which is the shopper-reported symptom.
+	$gateway = new Gateway();
+
+	// 1. Order not found.
+	$result = $gateway->process_payment( 999999 );
+	is_same( 'failure', $result['result'], 'missing order returns failure' );
+	ok( ! empty( $result['message'] ), 'missing order carries a shopper-visible message' );
+	is_same( $result['message'], $result['messages'][0], 'missing order message keys agree' );
+
+	// 2. No card or credit recorded on the order: build the order manually so no
+	// redemption fee is captured on it.
+	gcc_reset();
+	$order = new WC_Order( array( 'user_id' => 0 ) );
+	$order->set_total( 10.0 );
+	$order->save();
+	WC_Order::$store[ $order->get_id() ] = $order;
+	$result = $gateway->process_payment( $order->get_id() );
+	is_same( 'failure', $result['result'], 'order with no redemption returns failure' );
+	ok( false !== strpos( $result['message'], 'No gift card' ), 'no-redemption message is specific' );
+
+	// 3. Charged amount above the recorded fee (tampered meta).
+	gcc_reset();
+	$GLOBALS['gcc_current_user'] = 90;
+	$GLOBALS['gcc_users'][90]    = (object) array( 'user_email' => 'contract@example.com' );
+	$card = gcc_make_card( 20.0, array( 'user_id' => 90 ) );
+	WC()->cart->goods_total = 5.0;
+	gcc_apply_and_sync( $card->code );
+	$order = gcc_order_from_cart( 90 );
+	WC_Order::$store[ $order->get_id() ] = $order;
+	$order->update_meta_data( '_gcc_card_amount', 500.0 );
+	$order->save();
+	$result = $gateway->process_payment( $order->get_id() );
+	is_same( 'failure', $result['result'], 'inflated amount returns failure' );
+	ok( false !== strpos( $result['message'], 'exceeds' ), 'inflated-amount message is specific' );
+
+	// No failure path may ever return the legacy 'fail' value.
+	foreach ( array( 999998, 999997 ) as $bogus_id ) {
+		$r = $gateway->process_payment( $bogus_id );
+		is_same( 'failure', $r['result'], 'bogus order id returns failure, not fail' );
+	}
 } );
 
 gcc_test( 'Refund restores card and credit', function () {
@@ -2769,7 +2817,7 @@ gcc_test( 'Checkout logs and rethrows when capture_redemption fails', function (
 	ok( isset( $entry['args']['context']['trace'] ), 'log entry carries a stack trace' );
 } );
 
-gcc_test( 'Checkout logs and rethrows when process_payment fails', function () {
+gcc_test( 'Checkout logs and converts the exception to a failure result when process_payment fails', function () {
 	gcc_reset();
 
 	$card = gcc_make_card( 50.0 );
@@ -2790,15 +2838,17 @@ gcc_test( 'Checkout logs and rethrows when process_payment fails', function () {
 
 	$gateway = new Gateway();
 	$logger  = gcc_test_reset_logger();
-	$threw   = false;
+	$result  = $gateway->process_payment( $order->get_id() );
 
-	try {
-		$gateway->process_payment( $order->get_id() );
-	} catch ( Throwable $e ) {
-		$threw = true;
-	}
-
-	ok( $threw, 'process_payment rethrows the exception' );
+	// The exception must be logged with a stack trace, then converted into a
+	// WooCommerce 'failure' result with a shopper-visible message — not rethrown.
+	// A rethrown error reaches neither frontend as JSON: classic checkout shows only
+	// the generic "There was an error processing your order" fallback, and block
+	// checkout surfaces a 500. The reported bug was exactly this generic message.
+	is_same( 'failure', $result['result'], 'process_payment returns a failure result' );
+	ok( ! empty( $result['message'] ), 'the failure result carries a shopper-visible message' );
+	ok( ! empty( $result['messages'][0] ), 'the failure result keeps a messages list' );
+	is_same( $result['message'], $result['messages'][0], 'message and messages[0] agree' );
 	is_same( 1, count( $logger->entries ), 'the payment failure was logged to wc_get_logger' );
 	$entry = $logger->entries[0];
 	is_same( 'gcc-gift-card', $entry['args']['source'], 'log entry uses the gcc-gift-card source' );

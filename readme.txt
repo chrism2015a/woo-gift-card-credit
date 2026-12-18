@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.10.9
+Stable tag: 1.10.10
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,15 @@ Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it app
 
 == Changelog ==
 
+= 1.10.10 =
+Fixes the generic "There was an error processing your order" message shown when a gift card / store credit payment fails.
+
+WooCommerce only treats `result => 'success'` as a completed payment and only recognises `result => 'failure'` as a failed one. The gateway was returning `result => 'fail'`, which neither checkout frontend understands: classic checkout got no JSON response and fell back to its generic error string, and block checkout (Store API legacy bridge) coerced the unknown status to a failure without a message.
+
+- **Fix:** every gateway failure now returns `result => 'failure'` with a singular `message` key (what the Store API bridge reads) alongside the `messages` list, via a new `failure()` helper.
+- **Fix:** an exception escaping `process_payment()` is now logged with its stack trace *and* converted into a proper `'failure'` result with a shopper-visible message, instead of being rethrown — a rethrow reached neither frontend as JSON and produced exactly the generic message shoppers reported.
+- **Regression tests added** (2): every failure branch (missing order, no redemption on the order, inflated amount) returns the `'failure'` contract with a specific message; the exception path returns a `'failure'` result instead of rethrowing.
+- Suite: 170 → 172 passed / 0 failed.
 = 1.10.9 =
 Adds a plugin-native "Log checkout failures" toggle so the diagnostic logging works without enabling WooCommerce's own logging.
 
