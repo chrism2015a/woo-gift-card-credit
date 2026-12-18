@@ -433,16 +433,22 @@ class Wallet {
 	 * applied card. Anything beyond the spend stays on the card; it becomes
 	 * store credit only when the shopper explicitly moves it.
 	 *
+	 * The result carries a 'failure' key when the settlement could not be taken
+	 * in full — a card that can no longer be charged, or a credit balance that
+	 * moved under the order. Callers show the reason to the shopper instead of
+	 * failing with a generic message.
+	 *
 	 * @param \WC_Order $order        Order being processed.
 	 * @param float     $card_amount  Total taken from gift cards.
 	 * @param float     $credit_amount Total taken from store credit.
-	 * @return array{cards:array,credit:float,leftover:float}
+	 * @return array{cards:array,credit:float,leftover:float,failure:string}
 	 */
 	public static function settle( \WC_Order $order, $card_amount, $credit_amount ) {
 		$result = array(
 			'cards'    => array(),
 			'credit'   => 0.0,
 			'leftover' => 0.0,
+			'failure'  => '',
 		);
 
 		$user_id = (int) $order->get_user_id();
@@ -453,6 +459,23 @@ class Wallet {
 		// the remainder and make a partially used card read as fully used.
 		if ( $order->get_meta( '_gcc_settled', true ) ) {
 			return $result;
+		}
+
+		// The credit must still be there before anything is taken: settling the
+		// cards first and then refusing the credit would leave the order half
+		// paid with the card already drained.
+		if ( $credit_amount > 0 ) {
+			if ( ! $user_id ) {
+				$result['failure'] = __( 'Store credit can only be used on your own account. Please log in and try again.', 'giftcard-credit' );
+
+				return $result;
+			}
+
+			if ( ! Credit::has_balance( $user_id, $credit_amount ) ) {
+				$result['failure'] = __( 'Your store credit balance changed. Please try again.', 'giftcard-credit' );
+
+				return $result;
+			}
 		}
 
 		// What capture_redemption() earmarked for cards on this order. Settle must
@@ -467,6 +490,8 @@ class Wallet {
 
 		// Cards applied at cart time are charged here — only the amount the
 		// order actually spent, never more than the card holds.
+		$due_from_cards = round( max( 0.0, (float) $card_amount ), wc_get_rounding_precision() );
+
 		foreach ( self::$applied as $card ) {
 			$fresh = Card::get( $card->id );
 
@@ -537,6 +562,15 @@ class Wallet {
 
 		foreach ( $result['cards'] as $entry ) {
 			$spent_from_cards += (float) $entry['spent'];
+		}
+
+		// A card that could not be charged (expired or drained between the cart
+		// and the payment) leaves the order short. Refuse instead of completing
+		// the order on a partial settlement, and tell the shopper why.
+		if ( $due_from_cards > 0 && $spent_from_cards < $due_from_cards - 0.005 ) {
+			$result['failure'] = __( 'A gift card on this order can no longer be used. Please remove it or contact the store.', 'giftcard-credit' );
+
+			return $result;
 		}
 
 		$order->update_meta_data( '_gcc_card_amount', round( $spent_from_cards, wc_get_rounding_precision() ) );

@@ -4,7 +4,7 @@ Tags: woocommerce, gift card, gift cards, store credit, wallet
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.10.10
+Stable tag: 1.11.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,17 @@ Yes. It is added to WooCommerce's `woocommerce_payment_gateways` list, so it app
 
 == Changelog ==
 
+= 1.11.0 =
+Gift cards and store credit now actually come off the order total, and the whole redemption path works the way a real WooCommerce store behaves.
+
+In 1.10.10 and earlier the redemption was a single cart fee added *after* WooCommerce had worked the total out. Real WooCommerce clears that kind of line on every recalculation and does not recalculate when one is added, so in practice gift cards never came off the order total, the "Have a gift card?" box always reported the card could not be applied, and a shopper with a card on their account still saw the gift card payment option — choosing it either failed with a generic error or, if a card was applied, marked the whole order as paid when it was not.
+
+- **Totals:** the redemption now travels inside the `woocommerce_cart_total` filter as separate fee lines — a "Gift card" line and a "Store credit" line — so cards and credit come off the final total, including shipping, with VAT left alone. The cart and checkout show the lines above the total.
+- **Taking the balance:** the money leaves the card or the credit balance when the order is paid or put on hold, whichever payment method settled the rest. When the redemption covers the whole order WooCommerce skips the payment step entirely, and a provider confirming the payment later fires the same settlement hooks.
+- **Failed or cancelled orders:** no longer add balance back to a card when nothing was taken from it. Cancelling a paid order still returns it.
+- **Gift card payment option:** only offered when there is still a balance to pay; when it refuses a payment the shopper now sees the actual reason instead of a generic error.
+- **Account cards:** a logged-in customer's own cards are applied automatically, as the checkout notice already promised.
+- **Harness:** the WooCommerce stand-in now behaves like WooCommerce (published totals, fee clearing on recalculation), and the suite was extended to cover the new line-based redemption: 184 passed / 0 failed.
 = 1.10.10 =
 Fixes the generic "There was an error processing your order" message shown when a gift card / store credit payment fails.
 

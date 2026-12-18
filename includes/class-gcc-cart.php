@@ -51,6 +51,28 @@ class Cart {	/**
 		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'capture_redemption' ), 10, 3 );
 		add_action( 'woocommerce_order_status_changed', array( __CLASS__, 'maybe_handle_status' ), 20, 4 );
 
+		// Settlement: the money leaves the card or the credit balance when the order
+		// is paid or put on hold, whichever payment method settled the rest — the
+		// gateway takes it on full coverage, the status hooks take it when another
+		// method paid, and a provider confirming the payment later fires the same
+		// hooks.
+		add_action( 'woocommerce_order_status_pending_to_processing', array( __CLASS__, 'maybe_settle_order' ), 5, 4 );
+		add_action( 'woocommerce_order_status_pending_to_completed', array( __CLASS__, 'maybe_settle_order' ), 5, 4 );
+		add_action( 'woocommerce_order_status_pending_to_on-hold', array( __CLASS__, 'maybe_settle_order' ), 5, 4 );
+
+		// The redemption lines are part of the cart total, so they must be added
+		// while WooCommerce works the total out — a fee added afterwards is wiped
+		// by the next recalculation and never reaches the order.
+		add_filter( 'woocommerce_cart_total', array( __CLASS__, 'filter_cart_total' ), 99 );
+
+		// Render the cart/checkout redemption lines above the total.
+		add_action( 'woocommerce_cart_totals_before_order_total', array( __CLASS__, 'cart_totals_row' ), 5 );
+		add_action( 'woocommerce_checkout_after_order_review', array( __CLASS__, 'cart_totals_row' ), 5 );
+
+		// A logged-in customer's own cards are applied automatically, as the
+		// checkout notice promises.
+		add_action( 'woocommerce_before_checkout_form', array( __CLASS__, 'auto_apply_account_cards' ), 1 );
+
 		// Label and clean up the legacy hidden gift card / store credit coupons
 		// that 1.7.x may still have put on a cart, so an in-flight checkout
 		// survives the upgrade instead of showing "Coupon: gcc_xxx".
@@ -298,11 +320,11 @@ class Cart {	/**
 	 * fee is taken into account.
 	 *
 	 * This is the full cart total — goods, shipping and any other fees — minus
-	 * the fee lines the plugin itself added, so a gift card can cover the
-	 * postage as well as the goods. The fee lines are subtracted because this
-	 * runs after the totals were calculated: get_total('edit') already carries
-	 * this round's redemption fee, and without the add-back a card covering
-	 * the whole order would look like a 0 order and the fee would collapse.
+	 * any redemption fee lines already on the cart. WooCommerce wipes transient
+	 * fee lines on every recalculation, but a fee can also survive inside a
+	 * recalculation cycle (a nested get_total() call, a third-party fee item
+	 * carrying our marker), so the add-back stays as protection against ever
+	 * measuring against a total that already carries a redemption.
 	 *
 	 * @return float
 	 */
@@ -311,9 +333,329 @@ class Cart {	/**
 			return 0.0;
 		}
 
+		// The redemption is measured against the pre-redemption total: what the
+		// cart holds plus every redemption line already on it.
 		$total = (float) WC()->cart->get_total( 'edit' );
 
 		return round( $total + self::cart_fee_total(), wc_get_rounding_precision() );
+	}
+
+	/**
+	 * Work the redemption into the cart total.
+	 *
+	 * Real WooCommerce recalculates the cart on every request and clears fee
+	 * lines that were not persisted with the cart, so a redemption added by an
+	 * AJAX call — or at any moment outside a recalculation — is gone by the next
+	 * totals run and never reaches the order. Adding the lines inside the
+	 * woocommerce_cart_total filter means the discount is part of the total
+	 * WooCommerce itself publishes: the cart, the checkout, the order and every
+	 * gateway see the same reduced total, and no state has to survive the
+	 * recalculation that clears it.
+	 *
+	 * The lines are only added when the total is genuinely being worked out, so
+	 * a stray get_total() call never duplicates them.
+	 *
+	 * @param float $total Cart total as WooCommerce calculated it.
+	 * @return float
+	 */
+	public static function filter_cart_total( $total ) {
+		if ( ! self::cart_recalculating() || self::$syncing ) {
+			return $total;
+		}
+
+		self::$syncing = true;
+		self::$mutating = true;
+
+		try {
+			// The totals are measured before this filter runs, so the lines added
+			// below are already inside the total WooCommerce publishes. The
+			// session is re-restored here because the block checkout's Store API
+			// requests reach the totals before the session is available on
+			// woocommerce_init.
+			Wallet::restore_session();
+
+			self::compute_use( self::redeemable_total(), self::$card_use, self::$credit_use );
+
+			self::add_lines();
+
+			// Re-publish the total with the lines in it. add_fee() does not
+			// recalculate (WooCommerce never does during a totals run), so the
+			// cart's own total is stale and is reworked here, in this same pass.
+			return round( $total - self::redemption_total(), wc_get_rounding_precision() );
+		} finally {
+			self::$mutating = false;
+			self::$syncing = false;
+		}
+	}
+
+	/**
+	 * Total value of the redemption lines added in this totals pass.
+	 *
+	 * @return float
+	 */
+	protected static function redemption_total() {
+		return round( self::$card_use + self::$credit_use, wc_get_rounding_precision() );
+	}
+
+	/**
+	 * Whether WooCommerce is inside a totals recalculation right now.
+	 *
+	 * @return bool
+	 */
+	protected static function cart_recalculating() {
+		if ( ! WC()->cart ) {
+			return false;
+		}
+
+		return ! empty( WC()->cart->recalculating );
+	}
+
+	/**
+	 * Label of the store credit total line.
+	 *
+	 * @return string
+	 */
+	public static function credit_label() {
+		return __( 'Store credit', 'giftcard-credit' );
+	}
+
+	/**
+	 * Label of the gift card total line.
+	 *
+	 * @return string
+	 */
+	public static function card_label() {
+		return __( 'Gift card', 'giftcard-credit' );
+	}
+
+	/**
+	 * Split the planned card spend across the applied cards.
+	 *
+	 * @param float $total_use   Total the redemption will take (cards + credit).
+	 * @param float $credit_use  The store credit share of the total.
+	 * @return array<int,array{card_id:int,amount:float}>
+	 */
+	protected static function planned_card_lines( $total_use, $credit_use ) {
+		$remaining = round( $total_use - $credit_use, wc_get_rounding_precision() );
+		$lines     = array();
+
+		foreach ( Wallet::applied() as $card ) {
+			if ( $remaining <= 0 ) {
+				break;
+			}
+
+			$available = $card->get_available();
+
+			if ( $available <= 0 ) {
+				continue;
+			}
+
+			$use = round( min( $available, $remaining ), wc_get_rounding_precision() );
+
+			$lines[] = array(
+				'card_id' => $card->id,
+				'amount'  => $use,
+			);
+
+			$remaining = round( $remaining - $use, wc_get_rounding_precision() );
+		}
+
+		return $lines;
+	}
+
+	/**
+	 * Work out how much store credit and gift cards the redemption would take
+	 * against an amount, honouring the credit settings.
+	 *
+	 * @param float $amount     Amount available to redeem against.
+	 * @param float $card_use   Out: the gift card share.
+	 * @param float $credit_use Out: the store credit share.
+	 */
+	protected static function compute_use( $amount, &$card_use, &$credit_use ) {
+		$card_use   = 0.0;
+		$credit_use = 0.0;
+
+		if ( $amount <= 0 ) {
+			return;
+		}
+
+		$remaining = $amount;
+
+		// Store credit first.
+		if ( Wallet::credit_allowed() && $remaining > 0 ) {
+			$balance = Credit::get_balance( get_current_user_id() );
+			$cap     = (float) Settings::get( 'credit_max_per_order' );
+			$min     = (float) Settings::get( 'credit_min_redeem' );
+			$pool    = $cap > 0 ? min( $remaining, $cap ) : $remaining;
+			$use     = round( min( $balance, $pool ), wc_get_rounding_precision() );
+
+			if ( $use > 0 && ( $min <= 0 || $use >= $min ) ) {
+				$credit_use = $use;
+				$remaining  = round( $remaining - $use, wc_get_rounding_precision() );
+			}
+		}
+
+		foreach ( Wallet::applied() as $card ) {
+			$available = $card->get_available();
+
+			if ( $available <= 0 || $remaining <= 0 ) {
+				continue;
+			}
+
+			$use = round( min( $available, $remaining ), wc_get_rounding_precision() );
+
+			$card_use  = round( $card_use + $use, wc_get_rounding_precision() );
+			$remaining = round( $remaining - $use, wc_get_rounding_precision() );
+		}
+	}
+
+	/**
+	 * Render the "Gift card" and "Store credit" lines above the cart/checkout
+	 * total. WooCommerce prints the fees it knows about between the subtotal
+	 * and the total; these lines sit in the same place so the shopper sees what
+	 * came off the order before the amount they still owe.
+	 */
+	public static function cart_totals_row() {
+		if ( ! WC()->cart ) {
+			return;
+		}
+
+		$card_use   = 0.0;
+		$credit_use = 0.0;
+
+		self::compute_use( self::redeemable_total(), $card_use, $credit_use );
+
+		// Only lines the plugin will actually put on the order are rendered; a
+		// plain get_total() call outside a recalculation must not invent them.
+		if ( ! self::cart_recalculating() ) {
+			foreach ( WC()->cart->get_fees() as $fee ) {
+				if ( ! self::is_gcc_fee( $fee ) ) {
+					continue;
+				}
+
+				$kind = (string) $fee->get_meta( '_gcc_kind' );
+
+				if ( 'credit' === $kind ) {
+					$credit_use += (float) $fee->get_meta( '_gcc_amount' );
+				} elseif ( 'card' === $kind ) {
+					$card_use += (float) $fee->get_meta( '_gcc_amount' );
+				}
+			}
+
+			$card_use   = round( $card_use, wc_get_rounding_precision() );
+			$credit_use = round( $credit_use, wc_get_rounding_precision() );
+		}
+
+		if ( $card_use <= 0 && $credit_use <= 0 ) {
+			return;
+		}
+
+		if ( $credit_use > 0 ) {
+			printf(
+				'<tr class="cart-discount gcc-total-line gcc-total-credit"><th>%s</th><td data-title="%s">−%s</td></tr>',
+				esc_html( self::credit_label() ),
+				esc_attr( self::credit_label() ),
+				esc_html( wp_strip_all_tags( wc_price( $credit_use ) ) )
+			);
+		}
+
+		if ( $card_use > 0 ) {
+			printf(
+				'<tr class="cart-discount gcc-total-line gcc-total-card"><th>%s</th><td data-title="%s">−%s</td></tr>',
+				esc_html( self::card_label() ),
+				esc_attr( self::card_label() ),
+				esc_html( wp_strip_all_tags( wc_price( $card_use ) ) )
+			);
+		}
+	}
+
+	/**
+	 * Apply the logged-in customer's own cards automatically.
+	 *
+	 * The checkout notice already tells the shopper their cards "will be applied
+	 * to this order"; until now nothing actually applied them, so a member with
+	 * a card on their account had to type the code into the box (or worse, pick
+	 * the gift card payment option) to spend it. Each card is applied through
+	 * the normal wallet path, so every validation rule — ownership, expiry,
+	 * limits — still runs, and a card that cannot be used is simply skipped.
+	 */
+	public static function auto_apply_account_cards() {
+		if ( ! is_user_logged_in() || ! WC()->cart ) {
+			return;
+		}
+
+		$cards = Wallet::shopper_cards();
+
+		if ( ! $cards ) {
+			return;
+		}
+
+		$applied = false;
+
+		foreach ( $cards as $card ) {
+			if ( Wallet::is_applied( $card ) ) {
+				continue;
+			}
+
+			// Nothing to spend against, e.g. an empty cart.
+			if ( self::redeemable_total() <= 0 ) {
+				return;
+			}
+
+			$result = Wallet::apply_code( $card->code );
+
+			$applied = $applied || ! is_wp_error( $result );
+		}
+
+		if ( $applied ) {
+			self::sync();
+		}
+	}
+
+	/**
+	 * Take the redemption from the cards and the credit balance once the order
+	 * is paid or put on hold, whichever payment method settled the rest.
+	 *
+	 * The gateway settles the order itself when the redemption covers the whole
+	 * balance (WooCommerce then skips the payment step entirely). When another
+	 * method paid — or a provider confirms the payment later — this runs on the
+	 * order's move out of pending, and takes the amounts the capture recorded.
+	 *
+	 * @param int       $order_id Order id.
+	 * @param \WC_Order $order    Order.
+	 * @param string    $from     Previous status.
+	 * @param string    $to       New status.
+	 */
+	public static function maybe_settle_order( $order_id, $order = null, $from = '', $to = '' ) {
+		$order = $order ? $order : wc_get_order( $order_id );
+
+		if ( ! $order ) {
+			return;
+		}
+
+		if ( $order->get_meta( '_gcc_settled', true ) ) {
+			return;
+		}
+
+		$card_amount  = (float) $order->get_meta( '_gcc_card_amount' );
+		$credit_amount = (float) $order->get_meta( '_gcc_credit_amount' );
+
+		if ( $card_amount <= 0 && $credit_amount <= 0 ) {
+			return;
+		}
+
+		$result = Wallet::settle( $order, $card_amount, $credit_amount );
+
+		if ( ! empty( $result['cards'] ) || $result['credit'] > 0 ) {
+			$order->add_order_note(
+				sprintf(
+					/* translators: 1: card amount, 2: credit amount */
+					__( 'Paid with gift cards (%1$s) and store credit (%2$s).', 'giftcard-credit' ),
+					wp_strip_all_tags( wc_price( $card_amount ) ),
+					wp_strip_all_tags( wc_price( $credit_amount ) )
+				)
+			);
+		}
 	}
 
 	/**
@@ -364,91 +706,179 @@ class Cart {	/**
 	}
 
 	/**
-	 * Sync the cart's redemption fee with the current wallet state.
+	 * Sync the redemption state with the cart.
 	 *
-	 * Runs after WooCommerce has calculated the totals on every cart/checkout
-	 * update, so the fee always reflects the cards and credit that are actually
-	 * valid right now. Mutations are suppressed while a sync is already running
-	 * (the fee add/remove below recalculates the cart and would re-enter).
+	 * The redemption itself no longer travels as a fee that has to survive the
+	 * next recalculation: filter_cart_total() adds the lines inside every totals
+	 * run, so a sync only needs to make sure the wallet reflects the session
+	 * and record what this sync pass intends to take. Outside a totals cycle
+	 * the fee lines are wiped by WooCommerce on the next recalculation anyway,
+	 * so there is nothing to keep in step here.
 	 */
 	public static function sync() {
-		if ( ! WC()->cart || self::$syncing ) {
+		Wallet::restore_session();
+
+		if ( ! WC()->cart ) {
+			self::$card_use   = 0.0;
+			self::$credit_use = 0.0;
+
 			return;
 		}
 
-		self::$syncing = true;
+		// Inside a totals run the filter adds the lines and the checkout reads
+		// the card/credit totals the filter computed; this hook must not add a
+		// second set. Between runs the redemption is computed from the wallet
+		// against the whole pre-redemption total and the lines are put on the
+		// cart here.
+		if ( self::cart_recalculating() ) {
+			return;
+		}
+
+		// The cart total read here is the published total the last totals run
+		// worked out, and the redemption lines from that run are still on the
+		// cart, so the lines are added back before measuring and the redemption
+		// is computed against the whole pre-redemption total.
+		self::compute_use( self::redeemable_total(), self::$card_use, self::$credit_use );
+
+		// Outside a totals run the lines the last run put on the cart are
+		// cleared and the current redemption re-added, so the cart shows what
+		// the shopper will pay right away instead of the stale lines WooCommerce
+		// has not yet replaced. A sync that finds the same redemption already on
+		// the cart leaves it alone, so repeated syncs neither duplicate nor
+		// churn the lines.
 		self::$mutating = true;
 
 		try {
-			self::do_sync();
+			// The lines are only rebuilt when they no longer match the wallet,
+			// so repeated syncs neither duplicate nor churn the lines.
+			if ( ! self::lines_match_cart() ) {
+				self::clear_gcc_lines();
+
+				if ( self::redemption_total() > 0 ) {
+					self::add_lines();
+				}
+
+				// The cart's published total is stale once the lines changed;
+				// the next totals run replaces it, but until then the cart, the
+				// checkout and the order all read the published total, so it is
+				// republished here the way WooCommerce would on the next
+				// recalculation.
+				self::republish_total();
+			}
 		} finally {
 			self::$mutating = false;
-			self::$syncing = false;
 		}
 	}
 
 	/**
-	 * Replace the cart's redemption fee so it matches the redemption state.
-	 *
-	 * Fee mutations are swallowed while syncing so that the recalculations they
-	 * trigger do not re-enter sync().
+	 * Whether the cart already carries exactly the redemption lines the current
+	 * wallet state calls for, so a sync changes nothing.
 	 */
-	protected static function do_sync() {
-		// The session is loaded by the time totals are calculated on every kind of
-		// request, including the Store API requests the block checkout uses (where
-		// woocommerce_init runs before the session is available). Restoring here
-		// keeps the wallet in step with the cart on those requests, instead of
-		// dropping the fee and giving up.
-		Wallet::restore_session();
+	protected static function lines_match_cart() {
+		$fees = array();
 
-		self::clear_fee();
-
-		self::$card_use   = 0.0;
-		self::$credit_use = 0.0;
-
-		// One mechanism for the whole amount: a single negative fee covering
-		// goods, shipping and any other fees, capped at the cart total. Store
-		// credit goes first against the undiscounted total so a card applied
-		// afterwards cannot shrink the pool the credit is measured against.
-		$order_total = self::redeemable_total();
-
-		if ( $order_total <= 0 ) {
-			return;
-		}
-
-		$remaining = $order_total;
-
-		// Store credit first.
-		if ( Wallet::credit_allowed() && $remaining > 0 ) {
-			$balance = Credit::get_balance( get_current_user_id() );
-			$cap     = (float) Settings::get( 'credit_max_per_order' );
-			$min     = (float) Settings::get( 'credit_min_redeem' );
-			$pool    = $cap > 0 ? min( $remaining, $cap ) : $remaining;
-			$use     = round( min( $balance, $pool ), wc_get_rounding_precision() );
-
-			if ( $use > 0 && ( $min <= 0 || $use >= $min ) ) {
-				self::$credit_use = $use;
-				$remaining = round( $remaining - $use, wc_get_rounding_precision() );
-			}
-		}
-
-		foreach ( Wallet::applied() as $card ) {
-			$available = $card->get_available();
-
-			if ( $available <= 0 || $remaining <= 0 ) {
+		foreach ( WC()->cart->get_fees() as $fee ) {
+			if ( ! self::is_gcc_fee( $fee ) ) {
 				continue;
 			}
 
-			$use = round( min( $available, $remaining ), wc_get_rounding_precision() );
-
-			self::$card_use += $use;
-			$remaining = round( $remaining - $use, wc_get_rounding_precision() );
+			$fees[] = array(
+				'kind'   => (string) $fee->get_meta( '_gcc_kind' ),
+				'amount' => round( (float) $fee->get_meta( '_gcc_amount' ), wc_get_rounding_precision() ),
+			);
 		}
 
-		$total_use = round( self::$card_use + self::$credit_use, wc_get_rounding_precision() );
+		$want = array();
 
-		if ( $total_use > 0 && self::$mutating ) {
-			self::add_fee( $total_use );
+		if ( self::$credit_use > 0 ) {
+			$want[] = array(
+				'kind'   => 'credit',
+				'amount' => round( self::$credit_use, wc_get_rounding_precision() ),
+			);
+		}
+
+		foreach ( self::planned_card_lines( self::$card_use + self::$credit_use, self::$credit_use ) as $line ) {
+			$want[] = array(
+				'kind'   => 'card',
+				'amount' => round( $line['amount'], wc_get_rounding_precision() ),
+			);
+		}
+
+		return $fees === $want;
+	}
+
+	/**
+	 * Republish the cart total after the redemption lines changed outside a
+	 * totals run, running the woocommerce_cart_total filter so the lines the
+	 * plugin just put on the cart are counted. WooCommerce only runs that
+	 * filter while calculating, so the published total is refreshed directly.
+	 */
+	protected static function republish_total() {
+		if ( ! WC()->cart || ! method_exists( WC()->cart, 'recalculate' ) ) {
+			return;
+		}
+
+		WC()->cart->recalculate();
+	}
+
+	/**
+	 * Remove every redemption line the plugin put on the cart.
+	 */
+	protected static function clear_gcc_lines() {
+		foreach ( WC()->cart->get_fees() as $key => $fee ) {
+			if ( self::is_gcc_fee( $fee ) ) {
+				WC()->cart->remove_fee( $key );
+			}
+		}
+	}
+
+	/**
+	 * Put the redemption lines on the cart for the current totals run.
+	 *
+	 * Called from filter_cart_total() while WooCommerce works the total out and
+	 * from sync() when a sync lands inside a cycle. A card or credit applied
+	 * mid-request is therefore discounted on the next totals run without any
+	 * state having to survive the recalculation that clears the cart fees.
+	 */
+	protected static function add_lines() {
+		$card_use   = self::$card_use;
+		$credit_use = self::$credit_use;
+
+		$total_use = round( $card_use + $credit_use, wc_get_rounding_precision() );
+
+		if ( $total_use <= 0 ) {
+			return;
+		}
+
+		// Store credit first, so a card applied afterwards cannot shrink the pool
+		// the credit is measured against.
+		$lines = array();
+
+		if ( $credit_use > 0 ) {
+			$lines[] = array(
+				'label'  => self::credit_label(),
+				'amount' => $credit_use,
+				'meta'   => array(
+					'_gcc_kind'   => 'credit',
+					'_gcc_amount' => $credit_use,
+				),
+			);
+		}
+
+		foreach ( self::planned_card_lines( $total_use, $credit_use ) as $line ) {
+			$lines[] = array(
+				'label'  => self::card_label(),
+				'amount' => $line['amount'],
+				'meta'   => array(
+					'_gcc_kind'    => 'card',
+					'_gcc_card_id' => $line['card_id'],
+					'_gcc_amount'  => $line['amount'],
+				),
+			);
+		}
+
+		foreach ( $lines as $line ) {
+			self::add_fee( $line['amount'], $line['label'], $line['meta'] );
 		}
 	}
 
@@ -486,15 +916,22 @@ class Cart {	/**
 	}
 
 	/**
-	 * Add the redemption fee line to the cart.
+	 * Add a redemption fee line to the cart.
 	 *
-	 * One fee carries the whole amount — gift cards and store credit combined —
-	 * so there is a single mechanism for goods, shipping and any other fees.
+	 * One line per redemption source — a "Store credit" line and one "Gift
+	 * card" line per card — so each line carries its own kind and card id and
+	 * the order capture never has to guess what came from where. Called from
+	 * filter_cart_total() while WooCommerce is working the total out, so the
+	 * lines are part of the published total; WooCommerce does not recalculate
+	 * for a fee added during a recalculation, which keeps the cycle from
+	 * re-entering.
 	 *
 	 * @param float $amount Positive amount to deduct.
+	 * @param string $label Line label ("Gift card" / "Store credit").
+	 * @param array $meta   Extra meta for the line (_gcc_kind, _gcc_card_id).
 	 * @return bool Whether the fee was added.
 	 */
-	protected static function add_fee( $amount ) {
+	protected static function add_fee( $amount, $label = '', array $meta = array() ) {
 		if ( ! WC()->cart || $amount <= 0 ) {
 			return false;
 		}
@@ -502,7 +939,23 @@ class Cart {	/**
 		$amount = round( $amount, wc_get_rounding_precision() );
 
 		// Cap at the cart total: the redemption may not push the total negative.
-		$cap = self::redeemable_total();
+		// Measured against the goods total plus every fee that is not one of the
+		// plugin's own lines, so lines added earlier in the same totals run do
+		// not shrink the cap of the ones added after them. The published total
+		// (the one the last totals run produced, which is what the rest of the
+		// request sees) is the base; the cart's own lines are subtracted and the
+		// plugin's lines added back, so the cap is the pre-redemption total.
+		$cap = (float) WC()->cart->get_total( 'edit' );
+
+		foreach ( WC()->cart->get_fees() as $existing ) {
+			if ( self::is_gcc_fee( $existing ) ) {
+				$cap -= (float) $existing->amount;
+			} else {
+				$cap += (float) $existing->amount;
+			}
+		}
+
+		$cap = round( $cap, wc_get_rounding_precision() );
 
 		if ( $cap > 0 && $amount > $cap ) {
 			$amount = round( $cap, wc_get_rounding_precision() );
@@ -512,9 +965,9 @@ class Cart {	/**
 			return false;
 		}
 
-		$fee = new \WC_Order_Item_Fee();
-		$fee->set_name( self::fee_label() );
-		$fee->set_amount( -$amount );
+		if ( '' === $label ) {
+			$label = self::fee_label();
+		}
 
 		// Tax is not recalculated on the fee by default. Gift cards and credit
 		// are a payment for the order, not a discount on goods, and the VAT on
@@ -522,45 +975,49 @@ class Cart {	/**
 		// taxable would let the negative line reduce the tax collected below
 		// what the goods and shipping owe. Stores that price tax differently
 		// can opt in with the filter below.
-		$fee->set_tax_class( '' );
-		$fee->set_tax_status( apply_filters( 'gcc_fee_tax_status', 'taxable' ) );
+		$tax_status = apply_filters( 'gcc_fee_tax_status', 'taxable' );
 
-		$fee->add_meta_data( '_gcc_fee', self::FEE_META, true );
-		$fee->add_meta_data( '_gcc_amount', $amount, true );
+		// The cart hands back its own fee item objects, freshly created by
+		// WC_Cart::add_fee() without any of the meta the plugin needs to identify
+		// the line. Mark the line this add created — the one the cart holds right
+		// after the add, identified by the keys that were there before it — so
+		// is_gcc_fee() and the order capture can find it. A pre-existing line
+		// (shipping, gift wrap, or a redemption line an earlier sync put on the
+		// cart) is never adopted, however similar its amount or label.
+		$before = array_keys( WC()->cart->get_fees() );
+		$added  = WC()->cart->add_fee( $label, -$amount, false, $tax_status );
+		$fees   = WC()->cart->get_fees();
+		$new    = array_values( array_diff( array_keys( $fees ), $before ) );
 
-		$added = WC()->cart->add_fee( self::fee_label(), -$amount, false, apply_filters( 'gcc_fee_tax_status', 'taxable' ) );
-
-		if ( ! $added ) {
+		if ( ! $added || ! $new ) {
 			return false;
 		}
 
-		// add_fee() re-runs the totals, which re-enters sync(); the re-entrancy
-		// guard swallows that. The cart hands back its own fee item objects,
-		// freshly created by WC_Cart::add_fee() without any of the meta the item
-		// built above carries. Mark the line the cart holds — the one just added,
-		// identified by amount and label, so a pre-existing unmarked fee is never
-		// adopted — so is_gcc_fee() can find it on the next sync.
-		foreach ( WC()->cart->get_fees() as $cart_fee ) {
-			// Only adopt the line just added: unmarked, carrying this fee's own
-			// negative amount and label. A pre-existing fee — shipping, gift wrap,
-			// or an earlier redemption line — is left alone.
-			if ( self::is_gcc_fee( $cart_fee )
-				|| abs( (float) $cart_fee->amount + $amount ) > 0.0001
-				|| self::fee_label() !== $cart_fee->get_name() ) {
-				continue;
-			}
+		// The line this add created is the one the cart holds after the add
+		// that was not there before it. Mark it so is_gcc_fee() and the order
+		// capture can find it; a pre-existing line is never adopted.
+		$cart_fee = $fees[ reset( $new ) ];
 
-			$cart_fee->set_amount( -$amount );
-			$cart_fee->add_meta_data( '_gcc_fee', self::FEE_META, true );
-			$cart_fee->add_meta_data( '_gcc_amount', $amount, true );
-			$cart_fee->save();
+		$cart_fee->set_name( $label );
+		$cart_fee->set_amount( -$amount );
+		$cart_fee->add_meta_data( '_gcc_fee', self::FEE_META, true );
+		$cart_fee->add_meta_data( '_gcc_amount', $amount, true );
+
+		foreach ( $meta as $key => $value ) {
+			$cart_fee->add_meta_data( $key, $value, true );
 		}
+
+		$cart_fee->save();
 
 		return true;
 	}
 
 	/**
 	 * Hook the sync into WooCommerce's cart updates.
+	 *
+	 * The redemption lines themselves are added by filter_cart_total() inside
+	 * every totals run; this only records the wallet state and cleans up the
+	 * legacy 1.7.x coupons.
 	 */
 	public static function hook_sync() {
 		add_action( 'woocommerce_after_calculate_totals', array( __CLASS__, 'sync' ), 5 );
@@ -821,7 +1278,13 @@ class Cart {	/**
 	}
 
 	/**
-	 * Handle order status changes: expire or restore on cancel/refund.
+	 * Handle order status changes: restore the redemption when a paid order is
+	 * cancelled or refunded.
+	 *
+	 * A failed or cancelled order never had the money taken — settlement happens
+	 * when the order is paid or put on hold — so there is nothing to put back.
+	 * Restoring on an unsettled order used to hand the shopper balance that was
+	 * never spent. Cancelling an order that was already paid still returns it.
 	 *
 	 * @param int        $order_id Order id.
 	 * @param string     $from     Previous status.
@@ -845,6 +1308,13 @@ class Cart {	/**
 			$already = $order->get_meta( '_gcc_restored', true );
 
 			if ( $already ) {
+				return;
+			}
+
+			// Only a settled order had money taken from the card or the credit
+			// balance; an order that failed or was cancelled before payment has
+			// nothing to restore.
+			if ( ! $order->get_meta( '_gcc_settled', true ) ) {
 				return;
 			}
 

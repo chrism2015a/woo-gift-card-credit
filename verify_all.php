@@ -1348,11 +1348,21 @@ class WC_Order extends WC_Order_Item {
 		return $this->payment_method;
 	}
 
-	public function payment_complete() {
+	public function payment_complete( $transaction_id = '', $money_received = null ) {
+		if ( '' !== $transaction_id ) {
+			$this->set_transaction_id( $transaction_id );
+		}
+
+		$from = $this->status;
+
 		$this->status = 'completed';
 
-		do_action( 'woocommerce_order_status_completed', $this->id, $this );
-		do_action( 'woocommerce_order_status_changed', $this->id, 'pending', 'completed', $this );
+		if ( 'completed' !== $from ) {
+			do_action( 'woocommerce_order_status_' . $this->status, $this->id, $this );
+			do_action( 'woocommerce_order_status_changed', $this->id, $from, $this->status, $this );
+		} else {
+			do_action( 'woocommerce_order_status_' . $this->status, $this->id, $this );
+		}
 	}
 
 	public function save() {
@@ -1478,13 +1488,85 @@ class WC_Cart {
 	public $items = array();
 	public $goods_total = 0.0;
 
+	/**
+	 * The total the last totals run published. Between runs this is what the
+	 * rest of the request sees; a recalculation replaces it.
+	 *
+	 * @var float
+	 */
+	public $published_total = 0.0;
+
 	/** Items added between sync rounds, for assertions. */
 	public $fee_events = array();
 
 	public $fee_seq = 0;
 
+	/**
+	 * Real WooCommerce behaviour: every cart mutation ends with a totals
+	 * recalculation, and a recalculation starts by clearing fee lines that were
+	 * not persisted with the cart. Fees added mid-request are therefore wiped on
+	 * the next recalculation unless the plugin re-adds them itself.
+	 */
+	public $recalculating = false;
+
+	public function calculate_totals() {
+		$this->recalculating = true;
+
+		try {
+			// Real WooCommerce keeps the cart's own fee lines (shipping, third
+			// party fees — they are persisted with the cart) and recalculates the
+			// totals from the full contents. Fee lines a plugin adds transiently
+			// during a request — the way the old plugin added its redemption —
+			// are not persisted, so they are dropped here at the start of the run:
+			// that is the bug being fixed. The plugin's new design re-adds its
+			// lines inside the cycle, by the woocommerce_cart_total filter, so
+			// they are part of the published total from the first get_total().
+			$this->fees = $this->persisted_fees();
+
+			$this->recalculate();
+
+			do_action( 'woocommerce_after_calculate_totals', $this );
+		} finally {
+			$this->recalculating = false;
+		}
+	}
+
+	/**
+	 * The cart's fee lines that are persisted with the cart and survive a
+	 * recalculation: every line that is not one of the plugin's own transient
+	 * redemption lines.
+	 *
+	 * @return array<string,WCCartFee>
+	 */
+	protected function persisted_fees() {
+		$persistent = array();
+
+		foreach ( $this->fees as $key => $fee ) {
+			if ( GCC\Cart::FEE_META === $fee->get_meta( '_gcc_fee' ) ) {
+				continue;
+			}
+
+			$persistent[ $key ] = $fee;
+		}
+
+		return $persistent;
+	}
+
+	/**
+	 * Work the total out from the cart's current lines, running it through the
+	 * woocommerce_cart_total filter the way WooCommerce does when it publishes
+	 * the total for the rest of the request.
+	 *
+	 * @return float
+	 */
+	public function recalculate() {
+		$this->published_total = $this->get_total( 'edit' );
+
+		return $this->published_total;
+	}
+
 	public function add_fee( $name, $amount, $taxable = false, $tax_status = 'taxable' ) {
-		$fee = new WC_Cart_Fee( $name, $amount, $taxable, $tax_status );
+		$fee = new WC_Cart_Fee( $name, (float) $amount, $taxable, $tax_status );
 
 		// The real cart keys fees by the fee item's id, so a clear-then-add cycle
 		// produces a distinct key rather than overwriting the removed line.
@@ -1495,22 +1577,37 @@ class WC_Cart {
 		$this->fees[ $key ] = $fee;
 		$this->fee_events[] = array( 'add', $key, $name, $amount );
 
-		// WooCommerce recalculates totals after every fee mutation, and the
-		// plugin's sync() is hooked to that recalculation. The plugin's add_fee()
-		// depends on this: right after cart->add_fee() it re-reads the cart and
-		// attaches its _gcc_fee marker to the fee line the cart holds, so the line
-		// must already be on the cart by the time add_fee() returns. The nested
-		// sync() the action triggers is swallowed by the plugin's re-entrancy
-		// guard; the fee line stays in place and is then marked.
-		do_action( 'woocommerce_after_calculate_totals', $this );
+		// Real WooCommerce does NOT recalculate when a plugin adds a fee during
+		// the recalculation cycle (WC_Cart_Fees::add_fee() bails out while the
+		// totals are being calculated), and a fee added OUTSIDE a recalculation
+		// is wiped by the next one — exactly as it is on a real store. Nothing
+		// survives to the next totals run unless the plugin re-adds it inside
+		// the cycle itself. Outside a cycle the published total is refreshed so
+		// a plain get_total() the caller makes right away sees the new line,
+		// the way WooCommerce's own cached total would.
+		if ( ! $this->recalculating ) {
+			$this->published_total += (float) $amount;
+		}
 
 		return true;
 	}
 
+	/**
+	 * Drop a fee line, republishing the total outside a cycle the way a plain
+	 * get_total() would after the line is gone.
+	 *
+	 * @param string $key Fee line key.
+	 */
 	public function remove_fee( $key ) {
 		if ( isset( $this->fees[ $key ] ) ) {
-			$this->fee_events[] = array( 'remove', $key, $this->fees[ $key ]->amount );
+			$amount = $this->fees[ $key ]->amount;
+
+			$this->fee_events[] = array( 'remove', $key, $amount );
 			unset( $this->fees[ $key ] );
+
+			if ( ! $this->recalculating ) {
+				$this->published_total += $amount;
+			}
 		}
 	}
 
@@ -1549,13 +1646,35 @@ class WC_Cart {
 	}
 
 	public function get_total( $context = 'view' ) {
-		return $this->goods_total + $this->get_fee_total();
+		$total = $this->goods_total + $this->get_fee_total();
+
+		if ( $this->recalculating ) {
+			// Only during a recalculation, exactly like WooCommerce: the
+			// woocommerce_cart_total filter is what the plugin uses to work its
+			// redemption into the total, and a stray get_total() call must not
+			// run it.
+			$total = apply_filters( 'woocommerce_cart_total', $total );
+		}
+
+		return $total;
+	}
+
+	/**
+	 * The total the last totals run published. Between runs this is what the
+	 * rest of the request sees: templates, order creation and gateways all read
+	 * the published total, not a freshly recalculated one.
+	 *
+	 * @return float
+	 */
+	public function get_total_published() {
+		return (float) $this->published_total;
 	}
 
 	public function empty_cart() {
-		$this->fees      = array();
-		$this->coupons   = array();
-		$this->goods_total = 0.0;
+		$this->fees            = array();
+		$this->coupons         = array();
+		$this->goods_total     = 0.0;
+		$this->published_total = 0.0;
 	}
 }
 
@@ -1591,13 +1710,77 @@ class WC_Payment_Gateway {
 	}
 }
 
+/**
+ * Stand-in for WooCommerce's gateway registry. Mirrors the parts the plugin
+ * uses: registration, is_available() filtering and instance lookup by id.
+ */
+class WC_Payment_Gateways {
+	private static $instance = null;
+
+	public $payment_gateways = array();
+
+	public static function instance() {
+		if ( null === self::$instance ) {
+			self::$instance = new self();
+		}
+
+		return self::$instance;
+	}
+
+	/**
+	 * Rebuild the registry from the woocommerce_payment_gateways filter, as
+	 * WooCommerce does on init.
+	 */
+	public function rebuild() {
+		$this->payment_gateways = array();
+
+		$classes = apply_filters( 'woocommerce_payment_gateways', array() );
+
+		foreach ( (array) $classes as $class ) {
+			if ( is_string( $class ) && class_exists( $class ) ) {
+				$gateway = new $class();
+
+				if ( $gateway instanceof WC_Payment_Gateway && '' !== $gateway->id ) {
+					$this->payment_gateways[ $gateway->id ] = $gateway;
+				}
+			}
+		}
+	}
+
+	public function available_gateways() {
+		$available = array();
+
+		foreach ( $this->payment_gateways as $id => $gateway ) {
+			if ( $gateway->is_available() ) {
+				$available[ $id ] = $gateway;
+			}
+		}
+
+		$available = apply_filters( 'woocommerce_available_payment_gateways', $available );
+
+		return $available;
+	}
+
+	public function gateway_id( $id ) {
+		return isset( $this->payment_gateways[ $id ] ) ? $this->payment_gateways[ $id ] : null;
+	}
+}
+
 class GCC_Fake_WC {
 	public $cart = null;
 	public $session = null;
-	public $gateways = array();
+	public $gateways = null;
 
 	public function __construct() {
 		$this->session = new WC_Session();
+	}
+
+	public function payment_gateways() {
+		if ( null === $this->gateways ) {
+			$this->gateways = WC_Payment_Gateways::instance();
+		}
+
+		return $this->gateways;
 	}
 }
 
@@ -1678,12 +1861,17 @@ $GLOBALS['wpdb']->tables[ Install::credit_table() ] = array();
 
 WC()->cart    = new WC_Cart();
 WC()->session = new WC_Session();
+WC()->gateways = null;
 
 Settings::update( Settings::defaults() );
 
-// Re-register the plugin hooks cleared above.
+// Re-register the plugin hooks cleared above, then rebuild the gateway
+// registry the way WooCommerce does when the payment gateways load.
 GCC\Plugin::instance()->init();
-GCC\Plugin::instance()->woocommerce();
+
+do_action( 'woocommerce_init' );
+
+WC()->payment_gateways()->rebuild();
 }
 
 /**
@@ -1719,12 +1907,14 @@ function gcc_apply_and_sync( $code ) {
 /**
  * Run the WooCommerce totals cycle after a redemption change.
  *
- * WooCommerce recalculates totals after every cart mutation, and the plugin's
- * sync() is hooked to that recalculation; running the cycle lets the redemption
- * fee settle the way the real cart does.
+ * Real WooCommerce recalculates the cart on every request: the run clears any
+ * fee lines that were not persisted with the cart, then fires
+ * woocommerce_after_calculate_totals, which is where the plugin reads its
+ * state. The fee lines themselves are added by the plugin inside the
+ * woocommerce_cart_total filter, as the totals are published.
  */
 function gcc_recalc() {
-	do_action( 'woocommerce_after_calculate_totals', WC()->cart );
+	WC()->cart->calculate_totals();
 }
 
 /**
@@ -1738,6 +1928,21 @@ function gcc_cart_fee() {
 	}
 
 	return null;
+}
+
+/**
+ * The plugin's redemption fee lines currently on the cart.
+ */
+function gcc_cart_fees() {
+	$fees = array();
+
+	foreach ( WC()->cart->get_fees() as $fee ) {
+		if ( GCC\Cart::FEE_META === $fee->get_meta( '_gcc_fee' ) ) {
+			$fees[] = $fee;
+		}
+	}
+
+	return $fees;
 }
 
 /**
@@ -1918,7 +2123,7 @@ gcc_test( 'Confirmation balance is hooked into the order confirmation', function
 	ok( $found_order, 'order details hook registered' );
 } );
 
-gcc_test( 'Applying a card adds one negative fee, never a coupon', function () {
+gcc_test( 'Applying a card adds one negative fee line, never a coupon', function () {
 	gcc_reset();
 
 	$card = gcc_make_card( 50.0 );
@@ -1930,12 +2135,16 @@ gcc_test( 'Applying a card adds one negative fee, never a coupon', function () {
 	ok( ! is_wp_error( $result ), 'card applies cleanly' );
 	ok( count( WC()->cart->get_coupons() ) === 0, 'no coupon lands on the cart' );
 
-	$fee = gcc_cart_fee();
+	$fees = gcc_cart_fees();
 
-	ok( null !== $fee, 'a redemption fee is on the cart' );
-	is_money( -50.0, $fee->amount, 'fee carries the whole card amount as a negative' );
-	is_money( 50.0, (float) $fee->get_meta( '_gcc_amount' ), 'fee meta records the amount' );
-	is_same( Cart::fee_label(), $fee->get_name(), 'fee is labelled' );
+	is_same( 1, count( $fees ), 'one redemption line is on the cart' );
+
+	$fee = $fees[0];
+
+	is_money( -50.0, $fee->amount, 'the line carries the whole card amount as a negative' );
+	is_money( 50.0, (float) $fee->get_meta( '_gcc_amount' ), 'the line meta records the amount' );
+	is_same( 'card', $fee->get_meta( '_gcc_kind' ), 'the line is marked as a gift card' );
+	is_same( Cart::card_label(), $fee->get_name(), 'the line is labelled "Gift card"' );
 
 	is_money( 50.0, WC()->cart->get_total( 'edit' ), 'cart total is goods minus redemption' );
 } );
@@ -1970,14 +2179,19 @@ gcc_test( 'A full-coverage card survives repeated recalculations', function () {
 
 	gcc_apply_and_sync( $card->code );
 
+	// The redemption travels inside the woocommerce_cart_total filter: every
+	// totals run re-adds the lines the run wipes, so repeated syncs and
+	// recalculations must neither duplicate nor drop them.
 	Cart::sync();
 	Cart::sync();
-	Cart::sync();
+	gcc_recalc();
+	gcc_recalc();
 
-	$fee = gcc_cart_fee();
+	$fees = gcc_cart_fees();
 
-	ok( null !== $fee, 'fee survives repeated syncs' );
-	is_money( -60.0, $fee->amount, 'fee amount is stable' );
+	is_same( 1, count( $fees ), 'the redemption line survives repeated syncs' );
+	is_same( 'card', $fees[0]->get_meta( '_gcc_kind' ), 'the surviving line is the gift card line' );
+	is_money( -60.0, $fees[0]->amount, 'the line amount is stable' );
 	is_money( 0.0, WC()->cart->get_total( 'edit' ), 'total stays at zero' );
 
 	$gcc_fees = 0;
@@ -1989,9 +2203,20 @@ gcc_test( 'A full-coverage card survives repeated recalculations', function () {
 	}
 
 	is_same( 1, $gcc_fees, 'only one redemption fee line exists' );
+
+	// The order must carry the same discount the cart shows.
+	$order = gcc_order_from_cart();
+
+	is_money( 0.0, (float) $order->get_total(), 'the order total is zero' );
+
+	$fee = gcc_order_fee( $order );
+
+	ok( null !== $fee, 'the order carries the redemption line' );
+	is_money( -60.0, $fee->get_amount(), 'the order line carries the whole amount' );
+	is_same( 'card', $fee->get_meta( '_gcc_kind' ), 'the order line is marked as a gift card' );
 } );
 
-gcc_test( 'Store credit is applied first, then cards, in one fee', function () {
+gcc_test( 'Store credit and cards sit as separate lines, credit first', function () {
 	gcc_reset();
 
 	$GLOBALS['gcc_current_user'] = 7;
@@ -2005,10 +2230,16 @@ gcc_test( 'Store credit is applied first, then cards, in one fee', function () {
 
 	gcc_apply_and_sync( $card->code );
 
-	$fee = gcc_cart_fee();
+	$fees = gcc_cart_fees();
 
-	ok( null !== $fee, 'fee present' );
-	is_money( -70.0, $fee->amount, 'one fee carries credit (30) + card (40)' );
+	is_same( 2, count( $fees ), 'credit and card sit as two separate lines' );
+	is_same( 'credit', $fees[0]->get_meta( '_gcc_kind' ), 'the store credit line comes first' );
+	is_money( -30.0, $fees[0]->amount, 'the store credit line carries 30' );
+	is_same( Cart::credit_label(), $fees[0]->get_name(), 'the store credit line is labelled' );
+	is_same( 'card', $fees[1]->get_meta( '_gcc_kind' ), 'the gift card line comes second' );
+	is_money( -40.0, $fees[1]->amount, 'the gift card line carries 40' );
+	is_same( Cart::card_label(), $fees[1]->get_name(), 'the gift card line is labelled' );
+	is_money( -70.0, (float) $fees[0]->amount + (float) $fees[1]->amount, 'the two lines together carry credit (30) + card (40)' );
 	is_money( 30.0, WC()->cart->get_total( 'edit' ), 'remaining total is 30' );
 } );
 

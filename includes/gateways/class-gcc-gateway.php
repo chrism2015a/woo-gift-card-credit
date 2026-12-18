@@ -89,6 +89,15 @@ class Gateway extends \WC_Payment_Gateway {
 	/**
 	 * Whether the gateway can be used for the current cart.
 	 *
+	 * This gateway settles the part of the order the applied cards and credit
+	 * cover, so it only makes sense as a payment method when there is still a
+	 * balance left to pay after the redemption — which is exactly when
+	 * WooCommerce's free-payment path does not run. When the cards and credit
+	 * cover the whole order WooCommerce skips the payment step entirely and this
+	 * method is never offered, and when the shopper has nothing to spend the
+	 * method would refuse the payment anyway, so it is hidden in both cases
+	 * instead of being selectable and then failing.
+	 *
 	 * @return bool
 	 */
 	public function is_available() {
@@ -96,14 +105,24 @@ class Gateway extends \WC_Payment_Gateway {
 			return false;
 		}
 
+		// The order-pay endpoint (a pending order being settled from a saved card
+		// or a retry) must keep the method available even with no cart.
 		if ( ! is_wc_endpoint_url() && ! WC()->cart ) {
 			return false;
 		}
 
-		// Cards already committed to the cart are being spent by this very order, so
-		// they must not cancel the method out: a gift card that covers the whole order
-		// drives the total to zero and would otherwise hide the only payment method
-		// that can settle it.
+		if ( is_wc_endpoint_url() ) {
+			return parent::is_available();
+		}
+
+		// Nothing left to pay once the redemption is applied: the order is fully
+		// covered by gift cards and store credit, so WooCommerce takes no payment
+		// method at all.
+		if ( \GCC\Cart::balance_due() <= 0 ) {
+			return false;
+		}
+
+		// Nothing to spend: no cards, no credit, no redemption on the cart.
 		$available = Wallet::available_to_shopper() + Wallet::applied_total();
 
 		if ( $available <= 0 ) {
@@ -294,14 +313,13 @@ class Gateway extends \WC_Payment_Gateway {
 			return $this->failure( __( 'No gift card or store credit was applied to this order.', 'giftcard-credit' ) );
 		}
 
-		// The gift card and store credit were applied to the cart as a single
-		// negative fee line, so they have already reduced the order total. The
-		// amount this gateway is responsible for is the redemption fee's own
-		// amount, which can legitimately be larger than the remaining grand
-		// total (a card that covers the whole order leaves a $0 total, and a
-		// card plus credit on a larger cart leaves a smaller remainder).
-		// Comparing the charged amount against the post-fee grand total
-		// therefore produced false "exceeds the order total" rejections.
+		// The gift card and store credit were applied to the cart as negative fee
+		// lines, so they have already reduced the order total. The amount this
+		// gateway is responsible for is the redemption fee's own amount, which
+		// can legitimately be larger than the remaining grand total (a card plus
+		// credit on a larger cart leaves a smaller remainder). Comparing the
+		// charged amount against the post-fee grand total therefore produced
+		// false "exceeds the order total" rejections.
 		//
 		// The ceiling is the larger of the recorded redemption fee and the
 		// grand total: a normal redeemed order has fee >= charged, and a hand-
@@ -309,22 +327,20 @@ class Gateway extends \WC_Payment_Gateway {
 		// meta-set) still validates against its grand total.
 		$fee_total = round( (float) $order->get_meta( \GCC\Cart::FEE_ORDER_META ), wc_get_rounding_precision() );
 		$charged   = round( $card_amount + $credit_amount, wc_get_rounding_precision() );
-		$ceiling   = max( $fee_total, $grand_total );
+		$ceiling = max( $fee_total, $grand_total );
 
 		if ( $charged > $ceiling + 0.01 ) {
 			return $this->failure( __( 'The gift card amount exceeds the order total.', 'giftcard-credit' ) );
 		}
 
-		$user_id = (int) $order->get_user_id();
-
-		// Refuse the payment if the balance moved under the shopper, rather than
-		// charging an amount that no longer exists. settle() performs the actual
-		// deduction, so it must not be duplicated here.
-		if ( $credit_amount > 0 && $user_id && ! Credit::has_balance( $user_id, $credit_amount ) ) {
-			return $this->failure( __( 'Your store credit balance changed. Please try again.', 'giftcard-credit' ) );
-		}
-
+		// Refuse the payment when the balances moved under the shopper, rather
+		// than charging an amount that no longer exists. settle() performs the
+		// actual deduction and reports the real reason when it cannot.
 		$settlement = Wallet::settle( $order, $card_amount, $credit_amount );
+
+		if ( ! empty( $settlement['failure'] ) ) {
+			return $this->failure( $settlement['failure'] );
+		}
 
 		$order->add_order_note(
 			sprintf(
